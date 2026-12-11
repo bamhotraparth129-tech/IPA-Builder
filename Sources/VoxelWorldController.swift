@@ -507,7 +507,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         treasureCompassTarget = BlockCoord(x: tx, y: ty, z: tz)
         let dx = Float(tx) - playerPos.x
         let dz = Float(tz) - playerPos.z
-        let bearing = atan2(dx, -dz) * 180 / .pi
+        let bearing = atan2f(dx, -dz) * 180 / .pi
         let normalized = (Int(bearing.rounded()) + 360) % 360
         treasureCompassText = "Treasure \u{00B7} \(Int(dist))m \u{00B7} bearing \(normalized)\u{00B0} \u{00B7} X:\(tx) Z:\(tz)"
         statusMessage = treasureCompassText
@@ -536,7 +536,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         treasureCompassTarget = nearest.0
         let dx = Float(nearest.0.x) - playerPos.x
         let dz = Float(nearest.0.z) - playerPos.z
-        let bearing = atan2(dx, -dz) * 180 / .pi
+        let bearing = atan2f(dx, -dz) * 180 / .pi
         let normalized = (Int(bearing.rounded()) + 360) % 360
         treasureCompassText = "Treasure · \(Int(nearest.1))m · bearing \(normalized)° · X:\(nearest.0.x) Z:\(nearest.0.z)"
         statusMessage = treasureCompassText
@@ -1435,10 +1435,12 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             coords.reserveCapacity(flatUV.count / 2)
             var j = 0
             while j + 1 < flatUV.count { coords.append(CGPoint(x: flatUV[j], y: flatUV[j + 1])); j += 2 }
-            let indices = flatIdx.map { Int32(clamping: $0) }
+            let indices: [Int32] = flatIdx.map { Int32(clamping: $0) }
+            let indexData = indices.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
+            let element = SCNGeometryElement(data: indexData, primitiveType: .triangles, bytesPerIndex: MemoryLayout<Int32>.stride)
             let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices),
                                                  SCNGeometrySource(textureCoordinates: coords)],
-                                       elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
+                                       elements: [element])
             let material = SCNMaterial()
             material.diffuse.contents = type.previewImage
             material.diffuse.magnificationFilter = .nearest
@@ -3625,7 +3627,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                 if mobs.indices.contains(otherIndex) {
                     let victim = mobs[otherIndex]
                     victim.node.removeFromParentNode()
-                    if victim.kind == .villager {
+                    if victim.kind == MobKind.villager {
                         statusMessage = "A village villager was lost during the night raid"
                     }
                 }
@@ -3636,7 +3638,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         // Deaths: hostiles and villagers whose hp hit zero this step.
         let defeated = mobs.filter { $0.hp <= 0 }
         if !defeated.isEmpty {
-            let villagerLost = defeated.contains { $0.kind == .villager }
+            let villagerLost = defeated.contains { $0.kind == MobKind.villager }
             let ids = Set(defeated.map(\.id))
             for mob in defeated { mob.node.removeFromParentNode() }
             mobs.removeAll { ids.contains($0.id) }
