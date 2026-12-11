@@ -185,10 +185,26 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     private let chunkRadius = 1
     private let maxViewDistance: Float = 24.0
 
-    private var saveURL: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        return docs.appendingPathComponent("voxel_world_\(activeSlot)_\(activeDimension.fileToken).json")
+    // Per-slot world seed (0 = legacy unseeded terrain for old saves).
+    // Persisted in UserDefaults and inside every snapshot so reloads,
+    // dimension switches and slot switches all regenerate the same world,
+    // while New World / Delete World roll a fresh random seed.
+    private(set) var worldSeed: UInt64 = 0
+    private func seedKey(forSlot slot: Int) -> String { "minerva.worldSeed.\(slot)" }
+    private func storedWorldSeed(forSlot slot: Int) -> UInt64 {
+        (UserDefaults.standard.object(forKey: seedKey(forSlot: slot)) as? NSNumber)?.uint64Value ?? 0
     }
+
+    private func saveURL(forSlot slot: Int, dimension: GameDimension) -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        return docs.appendingPathComponent("voxel_world_\(slot)_\(dimension.fileToken).json")
+    }
+
+    private var saveURL: URL { saveURL(forSlot: activeSlot, dimension: activeDimension) }
+
+    /// True while the main menu covers the game: the render callback then
+    /// skips all simulation/physics (the SCNView stays mounted underneath).
+    var gameplaySuspended = true
 
     private var playerPos = SIMD3<Float>(0.5, 9.0, 6.5)
     private var customSpawnCoord: BlockCoord?
@@ -298,13 +314,18 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         moveInput = SIMD2<Float>(0, 0)
         isSprinting = false
         lastFrameTime = nil
-        activeSceneView?.isPlaying = false
-        saveWorld()
+        gameplaySuspended = true
+        // Flush the pending save on the next main-runloop turn instead of
+        // building the snapshot inside the button tap (encode+write already
+        // run on saveQueue). State is only touched on the main thread.
+        savePending = true
+        DispatchQueue.main.async { [weak self] in self?.flushPendingSave() }
     }
 
     /// Restarts the render loop and resets frame timing to avoid a large delta after a pause.
     func resumeGame() {
         lastFrameTime = nil
+        gameplaySuspended = false
         activeSceneView?.isPlaying = true
     }
 
@@ -1418,7 +1439,9 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         let container = SCNNode()
         container.name = "chunk_\(chunk.cx)_\(chunk.cz)"
         for (blockKey, group) in mesh.groups {
-            let idx = blockKey.intValue - 1
+            // Bridge key = blockId*10 + face (0 side, 1 top, 2 bottom).
+            let face = blockKey.intValue % 10
+            let idx = blockKey.intValue / 10 - 1
             guard BlockType.allCases.indices.contains(idx),
                   let positionsData = group["positions"], let uvsData = group["uvs"],
                   let indicesData = group["indices"] else { continue }
@@ -1435,21 +1458,35 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             coords.reserveCapacity(flatUV.count / 2)
             var j = 0
             while j + 1 < flatUV.count { coords.append(CGPoint(x: CGFloat(flatUV[j]), y: CGFloat(flatUV[j + 1]))); j += 2 }
+            var normals: [SCNVector3] = []
+            if let normalsData = group["normals"] {
+                let flatN = floatArray(normalsData)
+                normals.reserveCapacity(flatN.count / 3)
+                var n = 0
+                while n + 2 < flatN.count { normals.append(SCNVector3(flatN[n], flatN[n + 1], flatN[n + 2])); n += 3 }
+            }
             let indices: [Int32] = flatIdx.map { Int32(clamping: $0) }
             let indexData = indices.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
             // primitiveCount = number of TRIANGLES (indices/3), not index count.
             // Passing indices.count read past the buffer -> spike triangles.
             let element = SCNGeometryElement(data: indexData, primitiveType: .triangles, primitiveCount: indices.count / 3, bytesPerIndex: MemoryLayout<Int32>.stride)
-            let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices),
-                                                 SCNGeometrySource(textureCoordinates: coords)],
-                                       elements: [element])
+            var sources = [SCNGeometrySource(vertices: vertices),
+                           SCNGeometrySource(textureCoordinates: coords)]
+            if normals.count == vertices.count, !normals.isEmpty {
+                sources.append(SCNGeometrySource(normals: normals))
+            }
+            let geometry = SCNGeometry(sources: sources, elements: [element])
             let material = SCNMaterial()
-            material.diffuse.contents = type.previewImage
+            material.diffuse.contents = type.faceTexture(face)
             material.diffuse.magnificationFilter = .nearest
             material.diffuse.minificationFilter = .nearest
             material.isDoubleSided = false
             geometry.materials = [material]
-            container.addChildNode(SCNNode(geometry: geometry))
+            let node = SCNNode(geometry: geometry)
+            // Name merged-mesh nodes like individual block nodes so tap /
+            // crosshair hit-testing can find them (verts are world-space).
+            node.name = "block_\(chunk.cx)_\(chunk.cz)"
+            container.addChildNode(node)
         }
         guard !container.childNodes.isEmpty else { return }
         chunkMeshesRootNode.addChildNode(container)
@@ -1669,13 +1706,23 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                 }
             }
 
+        // Resolve this slot's seed: snapshot wins, then the per-slot stored
+        // seed, then (brand-new slot only) a fresh random seed. Legacy
+        // saves keep seed 0 so their terrain regenerates exactly as before.
+        var loadedSeed = snapshot?.worldSeed ?? storedWorldSeed(forSlot: activeSlot)
+        if loadedSeed == 0, snapshot == nil, legacyEntries == nil {
+            loadedSeed = UInt64.random(in: 1...UInt64.max)
+        }
+        worldSeed = loadedSeed
+        UserDefaults.standard.set(loadedSeed, forKey: seedKey(forSlot: activeSlot))
+
         // Seed the C++ world with the saved delta so mechanics, meshing and
         // the scheduler all see exactly the player's world. Generation and
         // meshing then stream in off the main thread (no world-open freeze).
         let seedEdits: [[String: Any]] = blocks.map { coord, type in
             ["x": coord.x, "y": coord.y, "z": coord.z, "t": type.rawValue]
         }
-        engine.resetWorld(forDimension: dimensionIndex(activeDimension), seedWorldEdits: seedEdits)
+        engine.resetWorld(forDimension: dimensionIndex(activeDimension), seed: loadedSeed, seedWorldEdits: seedEdits)
         isWorldLoading = false
         respawnPlayer()
         retargetChunkStreaming()
@@ -1733,16 +1780,48 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         }
     }
 
-    func regenerateNewWorld() {
-        // Finish earlier queued writes before deleting this world's save file.
-        saveQueue.sync {}
-        if FileManager.default.fileExists(atPath: saveURL.path) {
-            try? FileManager.default.removeItem(at: saveURL)
+    private func deleteWorldFiles(forSlot slot: Int) {
+        for dimension in GameDimension.allCases {
+            try? FileManager.default.removeItem(at: saveURL(forSlot: slot, dimension: dimension))
         }
-        engine.resetWorld(forDimension: dimensionIndex(activeDimension), seedWorldEdits: [])
+    }
+
+    private func resetPlayerForNewWorld() {
+        seedStartingInventory()
+        foodInventory = [.bread: 4, .cookedMutton: 2, .wheat: 4, .seeds: 4, .carrot: 2]
+        equipmentInventory = [:]
+        experiencePoints = 0
+        enchantments = [:]
+        potionInventory = [:]
+        activePotionEffects = [:]
+        boatCount = 0
+        unlockedAchievements = []
+        defeatedHostileCount = 0
+        health = 20; hunger = 20; oxygen = 10; stamina = 100
+        selectedBlock = hotbarSlots[hotbarSelection]
+    }
+
+    /// Deletes this slot's saves in EVERY dimension and generates a brand
+    /// new world from a fresh random seed (different terrain every time).
+    func regenerateNewWorld() {
+        // Finish earlier queued writes before deleting this world's files,
+        // so a late async save cannot resurrect the deleted world.
+        saveQueue.sync {}
+        savePending = false
+        deleteWorldFiles(forSlot: activeSlot)
+        worldSeed = UInt64.random(in: 1...UInt64.max)
+        UserDefaults.standard.set(worldSeed, forKey: seedKey(forSlot: activeSlot))
+        resetPlayerForNewWorld()
         worldLoadStarted = false
         loadOrGenerateWorld()
-        statusMessage = "Reset \(activeDimension.rawValue)"
+        statusMessage = "New world generated (seed \(worldSeed))"
+    }
+
+    /// Delete World: wipes the current slot completely, then starts a
+    /// fresh-seeded world in its place.
+    func deleteWorld() {
+        regenerateNewWorld()
+        statusMessage = "World deleted — fresh world ready"
     }
 
     func regenerateNewWorldLegacy() {
@@ -4402,7 +4481,8 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                               isGuarding: mob.isGuarding,
                               guardX: mob.guardPosition?.x, guardY: mob.guardPosition?.y,
                               guardZ: mob.guardPosition?.z)
-            }
+            },
+            worldSeed: worldSeed
         )
         let destinationURL = saveURL
         saveQueue.async {
@@ -4526,6 +4606,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
+        if gameplaySuspended { lastFrameTime = time; return }
         let dt: Float
         if let prev = lastFrameTime { dt = min(0.05, max(0.001, Float(time - prev))) } else { dt = 0.016 }
         lastFrameTime = time
@@ -5186,7 +5267,13 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             return
         }
 
-        let targetCoord = BlockCoord.from(worldPosition: hit.node.position)
+        // Merged chunk-mesh vertices are world-space and the hit node's
+        // position is the origin, so derive the cell from the hit point
+        // (nudged inside the face) instead of node.position.
+        let inward = SCNVector3(hit.worldCoordinates.x - hit.worldNormal.x * 0.01,
+                                hit.worldCoordinates.y - hit.worldNormal.y * 0.01,
+                                hit.worldCoordinates.z - hit.worldNormal.z * 0.01)
+        let targetCoord = BlockCoord.from(worldPosition: inward)
         highlightNode.position = targetCoord.scnVector
         highlightNode.isHidden = false
 

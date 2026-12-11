@@ -13,6 +13,7 @@ struct MinervaMainMenuView: View {
     let onHowToPlay: () -> Void
 
     @State private var showNewWorldConfirmation = false
+    @State private var showDeleteWorldConfirmation = false
 
     var body: some View {
         ZStack {
@@ -89,6 +90,13 @@ struct MinervaMainMenuView: View {
                             }
                             .buttonStyle(MinervaMenuButtonStyle(tint: .orange))
                         }
+
+                        Button { showDeleteWorldConfirmation = true } label: {
+                            Label("DELETE WORLD", systemImage: "trash.fill")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                        }
+                        .buttonStyle(MinervaMenuButtonStyle(tint: .red))
                     }
                     .padding(.horizontal, 22)
 
@@ -189,7 +197,16 @@ struct MinervaMainMenuView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This regenerates the currently selected world slot and dimension.")
+            Text("This deletes the selected world slot (all dimensions) and generates a brand-new world with a random seed.")
+        }
+        .confirmationDialog("Delete this world?", isPresented: $showDeleteWorldConfirmation, titleVisibility: .visible) {
+            Button("Delete World", role: .destructive) {
+                world.deleteWorld()
+                onPlay()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The selected world slot and all its dimensions will be permanently deleted, then replaced with a fresh world.")
         }
     }
 }
@@ -385,6 +402,12 @@ struct VoxelGameView: View {
     var body: some View {
         Group {
             ZStack {
+            // The SCNView stays mounted at all times; the main menu is an
+            // overlay on top of it. Tearing the view down on Pause (and
+            // recreating it on Play) froze the game.
+            VoxelSceneView(controller: world)
+                .ignoresSafeArea()
+
             if isShowingMainMenu {
                 MinervaMainMenuView(
                     world: world,
@@ -396,8 +419,6 @@ struct VoxelGameView: View {
                     onHowToPlay: { isShowingHowToPlay = true }
                 )
             } else {
-            VoxelSceneView(controller: world)
-                .ignoresSafeArea()
 
             // Shown while the save is decoded / the world streams in on
             // background queues (the old code froze on a blank screen here).

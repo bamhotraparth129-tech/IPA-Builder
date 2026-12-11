@@ -611,6 +611,31 @@ enum BlockType: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// Per-face texture for merged chunk meshes: face 0 = side, 1 = top,
+    /// 2 = bottom. Grass/log tops and dirt bottoms now land on the right
+    /// faces instead of the side texture being stretched over every face.
+    func faceTexture(_ face: Int) -> UIImage {
+        switch self {
+        case .grass:
+            return PixelTextureFactory.image(for: face == 1 ? .grassTop : (face == 2 ? .dirt : .grassSide))
+        case .snowGrass:
+            return PixelTextureFactory.image(for: face == 1 ? .snow : (face == 2 ? .dirt : .snowGrassSide))
+        case .wood, .spruceLog, .birchLog:
+            return PixelTextureFactory.image(for: face == 0 ? previewKind : .woodTop)
+        default:
+            return previewImage
+        }
+    }
+
+    private var previewKind: PixelTextureKind {
+        switch self {
+        case .wood: return .woodSide
+        case .spruceLog: return .spruceSide
+        case .birchLog: return .birchSide
+        default: return .woodSide
+        }
+    }
+
     var previewImage: UIImage {
         switch self {
         case .grass: return PixelTextureFactory.image(for: .grassSide)
@@ -981,6 +1006,7 @@ struct SavedWorldSnapshot: Codable {
     let deployedBoat: SavedBoatState?
     let discoveredBiomes: [String]?
     let pets: [SavedPetEntry]?
+    let worldSeed: UInt64?  // per-slot world seed; nil in legacy saves (= unseeded terrain)
 }
 
 struct SavedVoxelEntry: Codable {
