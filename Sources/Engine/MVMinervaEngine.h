@@ -2,9 +2,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Mesh for one chunk, grouped by block id. Each group dictionary has
-/// NSData values under @"positions" / @"normals" / @"uvs" (Float32) and
-/// @"indices" (UInt32).
+/// Mesh for one chunk, grouped by (block id, face). Group dictionary key
+/// is blockId*10 + face (0=side, 1=top, 2=bottom); each group dictionary
+/// has NSData values under @"positions" / @"normals" / @"uvs" (Float32)
+/// and @"indices" (UInt32).
 @interface MVChunkMesh : NSObject
 @property (nonatomic) NSInteger chunkX;
 @property (nonatomic) NSInteger chunkZ;
@@ -28,6 +29,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// dimension: 0=Overworld, 1=Hell, 2=Endgame. edits restore a saved world.
 - (void)resetWorldForDimension:(NSInteger)dimension seedWorldEdits:(NSArray<NSDictionary<NSString *, id> *> *)edits NS_SWIFT_NAME(resetWorld(forDimension:seedWorldEdits:));
+
+/// Seeded reset: seed 0 = legacy terrain; any other seed yields its own
+/// biome/height/ore/structure layout, stable across reloads of that world.
+- (void)resetWorldForDimension:(NSInteger)dimension seed:(uint64_t)seed seedWorldEdits:(NSArray<NSDictionary<NSString *, id> *> *)edits NS_SWIFT_NAME(resetWorld(forDimension:seed:seedWorldEdits:));
 
 /// Deterministic generated edits for a chunk (does NOT apply them).
 - (NSArray<NSDictionary<NSString *, id> *> *)generatedEditsForChunkX:(NSInteger)cx z:(NSInteger)cz dimension:(NSInteger)dimension NS_SWIFT_NAME(generatedEdits(forChunkX:z:dimension:));

@@ -20,6 +20,11 @@ inline int wrand3(int x, int y, int z) {  // returns 0..99 like Swift's % 100 ha
                ^ static_cast<uint32_t>(wrapMul(z, 83492791));
     return static_cast<int>(h % 100u);
 }
+// Seeded variant: salt (derived from the world seed) re-rolls the scatter so
+// a new-seed world has different ores/features, not just shifted terrain.
+inline int wrand3Seeded(int x, int y, int z, int salt) {
+    return wrand3(x + salt * 1013904223, y + salt * 1664525, z - salt * 22695477);
+}
 inline bool inSet(BlockId id, std::initializer_list<BlockId> ids) {
     for (BlockId b : ids) if (b == id) return true;
     return false;
@@ -217,9 +222,10 @@ bool isCavePocket(int x, int y, int z, int surfaceHeight) {
     return wave > 0.76 || (tunnel > 0.91 && branch > -0.05 && y < surfaceHeight - 2);
 }
 
-BlockId oreForCoordinate(int x, int y, int z) {
+namespace {
+BlockId oreForCoordinateSeeded(int x, int y, int z, int salt) {
     const int cellX = x >> 2, cellY = y >> 1, cellZ = z >> 2;
-    const int veinHash = wrand3(cellX, cellY, cellZ);
+    const int veinHash = wrand3Seeded(cellX, cellY, cellZ, salt);
     const int localX = x & 3, localZ = z & 3, localY = y & 1;
     const bool veinShape = (localX + localZ + localY + (veinHash % 3)) % 5 != 0;
     if (veinShape) {
@@ -230,7 +236,7 @@ BlockId oreForCoordinate(int x, int y, int z) {
         if (veinHash >= 38 && veinHash < 55) return BlockId::CoalOre;
         if (y <= 2 && veinHash == 56) return BlockId::EmeraldOre;
     }
-    const int h = wrand3(x, y, z);
+    const int h = wrand3Seeded(x, y, z, salt);
     if (y <= 2) {
         if (h < 2) return BlockId::EmeraldOre;
         if (h < 5) return BlockId::DiamondOre;
@@ -241,11 +247,10 @@ BlockId oreForCoordinate(int x, int y, int z) {
     if (h < 17) return BlockId::CoalOre;
     return BlockId::Stone;
 }
-
-BlockId blockTypeFor(Biome biome, Dimension dim, int x, int y, int z, int surfaceHeight) {
+BlockId blockTypeForSeeded(Biome biome, Dimension dim, int x, int y, int z, int surfaceHeight, int salt) {
     if (y == 0) return BlockId::Bedrock;
     if (dim == Dimension::Hell) {
-        const int h = wrand3(x, y, z);
+        const int h = wrand3Seeded(x, y, z, salt);
         if (y == 1) return BlockId::Magma;
         if (y == surfaceHeight) {
             if (h < 18) return BlockId::SoulSand;
@@ -264,52 +269,61 @@ BlockId blockTypeFor(Biome biome, Dimension dim, int x, int y, int z, int surfac
         case Biome::Desert:
             if (y == surfaceHeight || y == surfaceHeight - 1) return BlockId::Sand;
             if (y == surfaceHeight - 2) return BlockId::Sandstone;
-            return oreForCoordinate(x, y, z);
+            return oreForCoordinateSeeded(x, y, z, salt);
         case Biome::Highlands:
             if (y == surfaceHeight) return y >= 7 ? BlockId::Snow : BlockId::Stone;
             if (y == surfaceHeight - 1 && y >= 7) return BlockId::SnowGrass;
-            return oreForCoordinate(x, y, z);
+            return oreForCoordinateSeeded(x, y, z, salt);
         case Biome::Ocean:
         case Biome::Beach:
             if (y == surfaceHeight) return BlockId::Sand;
             if (y >= surfaceHeight - 1) return BlockId::Sandstone;
-            return oreForCoordinate(x, y, z);
+            return oreForCoordinateSeeded(x, y, z, salt);
         case Biome::Swamp:
             if (y == surfaceHeight) return BlockId::Grass;
             if (y >= surfaceHeight - 2) return BlockId::Clay;
-            return oreForCoordinate(x, y, z);
+            return oreForCoordinateSeeded(x, y, z, salt);
         case Biome::Taiga:
             if (y == surfaceHeight) return BlockId::SnowGrass;
             if (y == surfaceHeight - 1) return BlockId::Dirt;
-            return oreForCoordinate(x, y, z);
+            return oreForCoordinateSeeded(x, y, z, salt);
         case Biome::Jungle:
         case Biome::Plains:
         case Biome::Forest:
             if (y == surfaceHeight) return BlockId::Grass;
             if (y >= surfaceHeight - 2) return BlockId::Dirt;
-            return oreForCoordinate(x, y, z);
+            return oreForCoordinateSeeded(x, y, z, salt);
         case Biome::Hell:
         case Biome::Endgame:
             return BlockId::Stone;
     }
     return BlockId::Stone;
 }
+}  // namespace
+
+BlockId oreForCoordinate(int x, int y, int z) { return oreForCoordinateSeeded(x, y, z, 0); }
+BlockId blockTypeFor(Biome biome, Dimension dim, int x, int y, int z, int surfaceHeight) {
+    return blockTypeForSeeded(biome, dim, x, y, z, surfaceHeight, 0);
+}
 
 BlockId terrainBlockAt(int x, int y, int z, Dimension dim) {
+    return terrainBlockAt(x, y, z, dim, 0, 0, 0);
+}
+BlockId terrainBlockAt(int x, int y, int z, Dimension dim, int offX, int offZ, int oreSalt) {
     if (y < 0) return BlockId::Bedrock;
-    const Biome biome = biomeAt(x, z, dim);
-    const int h = terrainHeight(x, z, biome);
+    const Biome biome = biomeAt(x + offX, z + offZ, dim);
+    const int h = terrainHeight(x + offX, z + offZ, biome);
     if (y > h) {
         // Ocean water column (same rule as chunk generation).
         if (dim == Dimension::Overworld && biome == Biome::Ocean && h <= 2) {
-            const int oceanHash = std::abs(wrapMul(x, 73856093) ^ wrapMul(z, 19349663));
+            const int oceanHash = std::abs(wrapMul(x + offX, 73856093) ^ wrapMul(z + offZ, 19349663));
             const int waterDepth = 4 + oceanHash % 3;
             if (y >= 3 && y <= 3 + waterDepth) return BlockId::Water;
         }
         return BlockId::Air;
     }
-    if (isCavePocket(x, y, z, h)) return BlockId::Air;
-    return blockTypeFor(biome, dim, x, y, z, h);
+    if (isCavePocket(x + offX, y, z + offZ, h)) return BlockId::Air;
+    return blockTypeForSeeded(biome, dim, x + offX, y, z + offZ, h, oreSalt);
 }
 
 size_t ChunkMesh::faceCount() const {
@@ -321,8 +335,30 @@ size_t ChunkMesh::faceCount() const {
 // ---------------------------------------------------------------------------
 // Engine world storage.
 // ---------------------------------------------------------------------------
-void Engine::reset(Dimension dim) {
+void Engine::setSeed(uint64_t seed) {
+    seed_ = seed;  // 0 = legacy unseeded terrain (offsets/salt all zero)
+    if (seed == 0) { seedOffX_ = 0; seedOffZ_ = 0; seedSalt_ = 0; return; }
+    Rng rng(seed_ ^ 0xA0761D6478BD642Full);
+    seedOffX_ = static_cast<int>(rng.next() % 200001u) - 100000;
+    seedOffZ_ = static_cast<int>(rng.next() % 200001u) - 100000;
+    seedSalt_ = static_cast<int>(rng.next() % 100000u) + 1;
+}
+
+void Engine::reset(Dimension dim) { reset(dim, 0); }
+
+void Engine::reset(Dimension dim, uint64_t seed) {
     dimension_ = dim;
+    setSeed(seed);
+    // Each dimension gets its own field offset from the same slot seed, so
+    // Overworld/Hell/End of one world differ from each other but a given
+    // world's seed always regenerates identically.
+    const int dimSalt = dim == Dimension::Hell ? 7919 : (dim == Dimension::Endgame ? 104729 : 0);
+    if (dimSalt != 0 && seed_ != 0) {
+        Rng rng(seed_ ^ (0x9E3779B97F4A7C15ull + static_cast<uint64_t>(dimSalt)));
+        seedOffX_ += static_cast<int>(rng.next() % 200001u) - 100000;
+        seedOffZ_ += static_cast<int>(rng.next() % 200001u) - 100000;
+        seedSalt_ += static_cast<int>(rng.next() % 100000u);
+    }
     blocks_.clear();
     modified_.clear();
     fallingActive_.clear();
@@ -343,7 +379,7 @@ BlockId Engine::blockAt(int x, int y, int z) const {
     if (it != blocks_.end()) return it->second;
     // Ungenerated area: deterministic terrain only (structures appear once
     // their owning chunk has been generated and applied).
-    return terrainBlockAt(x, y, z, dimension_);
+    return terrainBlockAt(x, y, z, dimension_, seedOffX_, seedOffZ_, seedSalt_);
 }
 bool Engine::isPlayerModified(int x, int y, int z) const {
     return modified_.find(Coord{x, y, z}) != modified_.end();
@@ -813,17 +849,17 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
 
     for (int x = minX; x < minX + kChunkSize; ++x) {
         for (int z = minZ; z < minZ + kChunkSize; ++z) {
-            const Biome biome = biomeAt(x, z, dim);
-            const int height = terrainHeight(x, z, biome);
+            const Biome biome = biomeAt(x + seedOffX_, z + seedOffZ_, dim);
+            const int height = terrainHeight(x + seedOffX_, z + seedOffZ_, biome);
             for (int y = 0; y <= height; ++y) {
                 if (isPlayerModified(x, y, z)) continue;
-                if (isCavePocket(x, y, z, height)) continue;
-                const BlockId b = blockTypeFor(biome, dim, x, y, z, height);
+                if (isCavePocket(x + seedOffX_, y, z + seedOffZ_, height)) continue;
+                const BlockId b = blockTypeForSeeded(biome, dim, x + seedOffX_, y, z + seedOffZ_, height, seedSalt_);
                 if (y > 0) g.local[Coord{x, y, z}] = b;
                 else if (!isPlayerModified(x, y, z)) g.local[Coord{x, y, z}] = b;  // bedrock y=0
             }
             if (dim == Dimension::Overworld && biome == Biome::Ocean && height <= 2) {
-                const int oceanHash = std::abs(wrapMul(x, 73856093) ^ wrapMul(z, 19349663));
+                const int oceanHash = std::abs(wrapMul(x + seedOffX_, 73856093) ^ wrapMul(z + seedOffZ_, 19349663));
                 const int waterDepth = 4 + oceanHash % 3;
                 for (int wy = 3; wy <= 3 + waterDepth; ++wy) {
                     const Coord c{x, wy, z};
@@ -831,7 +867,7 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
                         g.local[c] = BlockId::Water;
                 }
             }
-            const int hash = std::abs(wrapMul(x, 374761393) ^ wrapMul(z, 668265263));
+            const int hash = std::abs(wrapMul(x + seedOffX_, 374761393) ^ wrapMul(z + seedOffZ_, 668265263) ^ wrapMul(seedSalt_, -2048144777));
             if (std::abs(x) > 2 || std::abs(z) > 4) {
                 switch (biome) {
                     case Biome::Forest:
@@ -901,16 +937,16 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
 
     if (dim == Dimension::Overworld) {
         const int structureSeed =
-            std::abs(wrapMul(cx, 92837111) ^ wrapMul(cz, 689287499) ^ 0x45D9F3B);
+            std::abs(wrapMul(cx + seedOffX_, 92837111) ^ wrapMul(cz + seedOffZ_, 689287499) ^ 0x45D9F3B ^ wrapMul(seedSalt_, -1028477379));
         const int centerX = minX + 3 + (structureSeed % 6);
         const int centerZ = minZ + 3 + ((structureSeed / 7) % 6);
-        const Biome structureBiome = biomeAt(centerX, centerZ, Dimension::Overworld);
+        const Biome structureBiome = biomeAt(centerX + seedOffX_, centerZ + seedOffZ_, Dimension::Overworld);
         auto groundAt = [&](int gx, int gz) {
             for (int y = 20; y >= 0; --y) {
                 const BlockId b = g.at(gx, y, gz);
                 if (b != BlockId::Air && !isPassable(b)) return y;
             }
-            return terrainHeight(gx, gz, biomeAt(gx, gz, dim));
+            return terrainHeight(gx + seedOffX_, gz + seedOffZ_, biomeAt(gx + seedOffX_, gz + seedOffZ_, dim));
         };
         if (structureSeed % 17 == 0) placeAbandonedMineshaft(g, centerX, centerZ, structureSeed);
         else if (structureSeed % 23 == 0) placeAmethystGeode(g, centerX, centerZ, structureSeed);
@@ -977,14 +1013,18 @@ ChunkMesh Engine::buildChunkMesh(int cx, int cz) const {
 
     ChunkMesh mesh;
     mesh.cx = cx; mesh.cz = cz;
-    std::unordered_map<uint16_t, size_t> groupIndex;
-    auto groupFor = [&](BlockId id) -> MeshGroup& {
-        const auto it = groupIndex.find(static_cast<uint16_t>(id));
+    // Groups are per (block, face-kind): side / top / bottom get different
+    // textures (grass top, dirt bottom, log end grain, ...).
+    std::unordered_map<uint32_t, size_t> groupIndex;
+    auto groupFor = [&](BlockId id, int faceKind) -> MeshGroup& {
+        const uint32_t key = static_cast<uint32_t>(id) * 3u + static_cast<uint32_t>(faceKind);
+        const auto it = groupIndex.find(key);
         if (it != groupIndex.end()) return mesh.groups[it->second];
         const size_t idx = mesh.groups.size();
-        groupIndex[static_cast<uint16_t>(id)] = idx;
+        groupIndex[key] = idx;
         mesh.groups.push_back(MeshGroup{});
         mesh.groups.back().block = id;
+        mesh.groups.back().face = faceKind;
         return mesh.groups.back();
     };
 
@@ -994,10 +1034,11 @@ ChunkMesh Engine::buildChunkMesh(int cx, int cz) const {
             for (int x = minX; x < minX + kChunkSize; ++x) {
                 const BlockId id = blockAt(x, y, z);
                 if (!isChunkMeshBlock(id, y)) continue;
-                MeshGroup& grp = groupFor(id);
                 for (int f = 0; f < 6; ++f) {
                     const BlockId nb = blockAt(x + kDirs[f][0], y + kDirs[f][1], z + kDirs[f][2]);
                     if (nb != BlockId::Air && !isTranslucent(nb)) continue;
+                    const int faceKind = f == 2 ? 1 : (f == 3 ? 2 : 0);  // +Y top, -Y bottom
+                    MeshGroup& grp = groupFor(id, faceKind);
                     const uint32_t base = static_cast<uint32_t>(grp.positions.size() / 3);
                     for (int c = 0; c < 4; ++c) {
                         grp.positions.push_back(x + kCorners[f][c][0]);
@@ -1019,7 +1060,9 @@ ChunkMesh Engine::buildChunkMesh(int cx, int cz) const {
             }
     std::sort(mesh.groups.begin(), mesh.groups.end(),
               [](const MeshGroup& a, const MeshGroup& b) {
-                  return static_cast<uint16_t>(a.block) < static_cast<uint16_t>(b.block);
+                  const uint32_t ka = static_cast<uint32_t>(a.block) * 3u + static_cast<uint32_t>(a.face);
+                  const uint32_t kb = static_cast<uint32_t>(b.block) * 3u + static_cast<uint32_t>(b.face);
+                  return ka < kb;
               });
     return mesh;
 }

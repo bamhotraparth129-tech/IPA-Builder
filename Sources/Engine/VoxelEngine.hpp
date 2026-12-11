@@ -135,7 +135,10 @@ BlockId oreForCoordinate(int x, int y, int z);
 BlockId blockTypeFor(Biome biome, Dimension dim, int x, int y, int z, int surfaceHeight);
 // Terrain-only block at a cell (no structures/caves beyond isCavePocket).
 // Used for ungenerated neighbours (border meshing, spawn height, physics).
+// Seeded variants: (offX, offZ) shift the biome/height/cave fields and
+// oreSalt re-rolls hash scatter, so each world seed yields different terrain.
 BlockId terrainBlockAt(int x, int y, int z, Dimension dim);
+BlockId terrainBlockAt(int x, int y, int z, Dimension dim, int offX, int offZ, int oreSalt);
 
 // ---------------------------------------------------------------------------
 // Chunk mesh: one group per block id, vertices at integer cell bounds
@@ -143,6 +146,7 @@ BlockId terrainBlockAt(int x, int y, int z, Dimension dim);
 // ---------------------------------------------------------------------------
 struct MeshGroup {
     BlockId block = BlockId::Air;
+    int face = 0;  // 0 = side, 1 = top (+Y), 2 = bottom (-Y): per-face textures
     std::vector<float> positions;  // xyz triples
     std::vector<float> normals;    // xyz triples
     std::vector<float> uvs;        // uv pairs
@@ -317,6 +321,9 @@ public:
     static constexpr int kChunkRadius = 1;
 
     void reset(Dimension dim);
+    void reset(Dimension dim, uint64_t seed);  // seeded world generation
+    void setSeed(uint64_t seed);
+    uint64_t seed() const { return seed_; }
     Dimension dimension() const { return dimension_; }
 
     // --- world storage -----------------------------------------------------
@@ -394,6 +401,8 @@ public:
 
 private:
     Dimension dimension_ = Dimension::Overworld;
+    uint64_t seed_ = 0;  // 0 = legacy unseeded terrain; real worlds store a random seed
+    int seedOffX_ = 0, seedOffZ_ = 0, seedSalt_ = 0;
     std::unordered_map<Coord, BlockId, CoordHash> blocks_;
     std::unordered_set<Coord, CoordHash> modified_;
     std::unordered_set<Coord, CoordHash> fallingActive_, waterActive_;

@@ -158,6 +158,12 @@ NSString* EventTypeName(MobEvent::Type t) {
     if (edits.count) _engine.seedSavedEdits(EditsOf(edits));
 }
 
+- (void)resetWorldForDimension:(NSInteger)dimension seed:(uint64_t)seed seedWorldEdits:(NSArray<NSDictionary<NSString *, id> *> *)edits {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _engine.reset(DimensionOf(dimension), seed);
+    if (edits.count) _engine.seedSavedEdits(EditsOf(edits));
+}
+
 - (NSArray<NSDictionary<NSString *, id> *> *)generatedEditsForChunkX:(NSInteger)cx z:(NSInteger)cz dimension:(NSInteger)dimension {
     std::lock_guard<std::mutex> lock(_mutex);
     auto edits = _engine.generateChunkEdits(static_cast<int>(cx), static_cast<int>(cz), DimensionOf(dimension));
@@ -177,7 +183,7 @@ NSString* EventTypeName(MobEvent::Type t) {
     out.chunkZ = cz;
     NSMutableDictionary* groups = [NSMutableDictionary dictionaryWithCapacity:mesh.groups.size()];
     for (const MeshGroup& g : mesh.groups) {
-        groups[NumI(static_cast<long long>(g.block))] = @{
+        groups[NumI(static_cast<long long>(g.block) * 10 + g.face)] = @{
             @"positions": DataOf(g.positions),
             @"normals": DataOf(g.normals),
             @"uvs": DataOf(g.uvs),
