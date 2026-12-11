@@ -71,11 +71,14 @@ struct VoxelSceneView: UIViewRepresentable {
             let x = point.x / width
             let y = point.y / height
 
-            let topHUD = y < 0.28
-            let bottomHUD = y > 0.70
-            let leftMovementPad = x < 0.30 && y > 0.34
+            // Keep exclusions tight to the actual controls so most of the
+            // screen swipes rotate the camera instead of dragging HUD
+            // scroll areas (which made the whole button UI slide around).
+            let topHUD = y < 0.20
+            let bottomHUD = y > 0.80
+            let leftMovementPad = x < 0.24 && y > 0.60
             // Match the actual right-hand control column near the screen edge.
-            let rightActionPad = x > 0.70 && y > 0.25
+            let rightActionPad = x > 0.84 && y > 0.28
             return !(topHUD || bottomHUD || leftMovementPad || rightActionPad)
         }
 

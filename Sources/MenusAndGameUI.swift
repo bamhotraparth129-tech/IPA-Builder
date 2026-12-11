@@ -429,36 +429,21 @@ struct VoxelGameView: View {
                 .allowsHitTesting(false)
 
             VStack(spacing: 7) {
+                // Fixed top bar (Minecraft-style): Pause, Inventory, Craft only.
+                // Scrolling disabled so buttons can never slide with a swipe.
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 8) {
                     Button {
                         world.pauseGame()
                         isShowingMainMenu = true
                     } label: {
-                        Image(systemName: "house.fill")
+                        Image(systemName: "pause.fill")
                             .font(.caption.bold())
                             .foregroundStyle(.white)
                             .padding(8)
                             .background(.ultraThinMaterial, in: Circle())
                     }
-                    .accessibilityLabel("Main menu")
-
-                    Picker("Tool", selection: $world.activeTool) {
-                        ForEach(InteractionTool.allCases, id: \.self) { tool in
-                            Text(tool.rawValue).tag(tool)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 112)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-
-                    Button { world.showBrewingSheet = true } label: {
-                        Image(systemName: "flask.fill")
-                            .font(.caption.bold())
-                            .foregroundStyle(.purple)
-                            .padding(8)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
+                    .accessibilityLabel("Pause")
 
                     Button { world.showInventorySheet = true } label: {
                         Image(systemName: "backpack.fill")
@@ -475,139 +460,23 @@ struct VoxelGameView: View {
                             .padding(8)
                             .background(.ultraThinMaterial, in: Circle())
                     }
-
-                    Button { world.isShieldRaised.toggle(); world.statusMessage = world.isShieldRaised ? "Shield raised · incoming damage reduced" : "Shield lowered" } label: {
-                        Image(systemName: world.isShieldRaised ? "shield.fill" : "shield")
-                            .font(.caption.bold())
-                            .foregroundStyle(world.isShieldRaised ? .cyan : .white)
-                            .padding(8)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-
-                    Button {
-                        world.isSprinting.toggle()
-                        world.statusMessage = world.isSprinting ? "Sprint enabled" : "Sprint disabled"
-                    } label: {
-                        Image(systemName: "figure.run")
-                            .font(.caption.bold())
-                            .foregroundStyle(world.isSprinting ? .green : .white)
-                            .padding(8)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-
-                    Button { world.eatFood() } label: {
-                        Image(systemName: "fork.knife")
-                            .font(.caption.bold())
-                            .foregroundStyle(.orange)
-                            .padding(8)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-
-                    Button { world.cycleWeather() } label: {
-                        Image(systemName: world.weather == .rain ? "cloud.rain.fill" : (world.weather == .snowstorm ? "cloud.snow.fill" : "cloud.sun.fill"))
-                            .font(.caption.bold())
-                            .foregroundStyle(.cyan)
-                            .padding(8)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-
-                    Button { world.toggleDayNight() } label: {
-                        Image(systemName: world.isNightMode ? "moon.stars.fill" : "sun.max.fill")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(world.isNightMode ? .yellow : .orange)
-                            .padding(8)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-
-                    Button { world.toggleCameraMode() } label: {
-                        Image(systemName: "camera.rotate.fill")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(.white)
-                            .padding(8)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-
-                    Menu {
-                        ForEach(GameDimension.allCases) { dim in
-                            Button { world.selectDimension(dim) } label: {
-                                if world.activeDimension == dim {
-                                    Label(dim.rawValue, systemImage: "checkmark")
-                                } else {
-                                    Text(dim.rawValue)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "sparkles")
-                            Text(world.activeDimension.rawValue)
-                        }
-                        .font(.caption2.bold())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
-                    }
-
-                    Menu {
-                        ForEach([1, 2, 3], id: \.self) { slot in
-                            Button { world.selectWorldSlot(slot) } label: {
-                                if world.activeSlot == slot {
-                                    Label("World \(slot)", systemImage: "checkmark")
-                                } else {
-                                    Text("World \(slot)")
-                                }
-                            }
-                        }
-                        Divider()
-                        Menu("Game Mode: \(world.gameMode.rawValue)") {
-                            ForEach(GameMode.allCases, id: \.self) { mode in
-                                Button {
-                                    world.setGameMode(mode)
-                                } label: {
-                                    if world.gameMode == mode { Label(mode.rawValue, systemImage: "checkmark") }
-                                    else { Text(mode.rawValue) }
-                                }
-                            }
-                        }
-                        Button("Inventory & Equipment…") { world.showInventorySheet = true }
-                        Button(world.multiplayerEnabled ? "LAN Multipeer: ON (\(world.connectedPeerCount))" : "LAN Multipeer: OFF") {
-                            world.toggleMultiplayerLobby()
-                        }
-                        Button(world.isAutoCycleEnabled ? "Auto Day/Night: ON" : "Auto Day/Night: OFF") { world.toggleAutoCycle() }
-                        Button("Respawn at Spawn") { world.respawnPlayer() }
-                        Button("Reset Current Dimension", role: .destructive) { world.regenerateNewWorld() }
-                    } label: {
-                        HStack(spacing: 2) {
-                            Image(systemName: "globe.americas.fill")
-                            Text("W\(world.activeSlot)")
-                        }
-                        .font(.caption2.bold())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
                     }
                 }
+                .scrollDisabled(true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14)
                 .padding(.top, 18)
                 .frame(height: 56, alignment: .top)
 
+                // Fixed-height status area: content changes never shift layout.
                 VStack(spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(world.activeDimension.rawValue.uppercased())
-                            .font(.caption2.bold())
-                            .foregroundStyle(world.activeDimension.badgeColor)
-                        Text("•").foregroundStyle(.white.opacity(0.6))
-                        Text(world.currentBiome.rawValue)
-                            .font(.caption2.bold())
-                            .foregroundStyle(.white)
-                        Text("•").foregroundStyle(.white.opacity(0.6))
-                        Text(world.coordsText)
-                            .font(.caption2.monospaced().bold())
-                            .foregroundStyle(.yellow)
-                    }
+                    Text(world.statusMessage)
+                        .font(.caption2.bold())
+                        .foregroundStyle(.white.opacity(0.95))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: 14)
 
                     if let bossHealth = world.bossHealthFraction {
                         VStack(spacing: 3) {
@@ -642,46 +511,11 @@ struct VoxelGameView: View {
                             }
                         }
                     }
-                    if world.gameMode == .survival {
-                        HStack(spacing: 5) {
-                            Image(systemName: "figure.run").foregroundStyle(.green)
-                            ProgressView(value: world.stamina / 100.0)
-                                .tint(.green)
-                                .frame(width: 74)
-                            Text("\(Int(world.stamina))%")
-                                .font(.caption2.monospacedDigit().bold())
-                                .foregroundStyle(.green)
-                        }
-                    }
-
-                    HStack(spacing: 10) {
-                        Label("Lv \(world.experienceLevel)", systemImage: "sparkles")
-                            .font(.caption2.bold())
-                            .foregroundStyle(.green)
-                        ProgressView(value: world.experienceProgress)
-                            .tint(.green)
-                            .frame(width: 42)
-                        Text(world.gameMode.rawValue.uppercased())
-                            .font(.caption2.bold())
-                            .foregroundStyle(world.gameMode == .creative ? .cyan : .green)
-                        if world.miningFatigueRemaining > 0 {
-                            Label("MINING FATIGUE", systemImage: "hourglass")
-                                .font(.caption2.bold()).foregroundStyle(.purple)
-                        }
-                        if world.treasureCompassTarget != nil {
-                            Text(world.treasureCompassText)
-                                .font(.caption2.bold()).foregroundStyle(.cyan)
-                                .lineLimit(1)
-                        }
-                        Text(world.statusMessage)
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.9))
-                            .lineLimit(1)
-                        if world.miningProgress > 0 {
-                            ProgressView(value: world.miningProgress)
-                                .tint(.yellow)
-                                .frame(width: 46)
-                        }
+                    if world.miningProgress > 0 {
+                        ProgressView(value: world.miningProgress)
+                            .tint(.yellow)
+                            .frame(width: 120)
+                            .frame(height: 14)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -706,32 +540,9 @@ struct VoxelGameView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .bottomTrailing) {
+                    // Minecraft-style action column only: Boat, Place, Break, Jump.
                     VStack(spacing: 7) {
-                        Button { world.respawnPlayer() } label: {
-                            Text("SPAWN")
-                                .font(.caption2.bold())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
-                        }
-                        Button { world.scanForTreasure() } label: {
-                            Label("TREASURE MAP", systemImage: "map.fill")
-                                .font(.caption2.bold())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .background(.blue.opacity(0.68), in: RoundedRectangle(cornerRadius: 9))
-                        }
                         HStack(spacing: 6) {
-                            Button { world.craftBoat() } label: {
-                                Label("CRAFT", systemImage: "hammer.fill")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 8)
-                                    .background(.black.opacity(0.52), in: RoundedRectangle(cornerRadius: 9))
-                            }
                             Button { world.toggleBoat() } label: {
                                 Label(world.isInBoat ? "EXIT" : (world.boatCount > 0 ? "BOAT \(world.boatCount)" : "BOARD"), systemImage: "sailboat.fill")
                                     .font(.caption2.bold())
@@ -1101,6 +912,4 @@ struct VoxelCraftApp: App {
             VoxelGameView()
         }
     }
-}
-
 }

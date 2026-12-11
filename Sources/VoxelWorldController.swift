@@ -1437,7 +1437,9 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             while j + 1 < flatUV.count { coords.append(CGPoint(x: CGFloat(flatUV[j]), y: CGFloat(flatUV[j + 1]))); j += 2 }
             let indices: [Int32] = flatIdx.map { Int32(clamping: $0) }
             let indexData = indices.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
-            let element = SCNGeometryElement(data: indexData, primitiveType: .triangles, primitiveCount: indices.count, bytesPerIndex: MemoryLayout<Int32>.stride)
+            // primitiveCount = number of TRIANGLES (indices/3), not index count.
+            // Passing indices.count read past the buffer -> spike triangles.
+            let element = SCNGeometryElement(data: indexData, primitiveType: .triangles, primitiveCount: indices.count / 3, bytesPerIndex: MemoryLayout<Int32>.stride)
             let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices),
                                                  SCNGeometrySource(textureCoordinates: coords)],
                                        elements: [element])
