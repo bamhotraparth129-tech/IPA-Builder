@@ -1434,10 +1434,10 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             var coords: [CGPoint] = []
             coords.reserveCapacity(flatUV.count / 2)
             var j = 0
-            while j + 1 < flatUV.count { coords.append(CGPoint(x: flatUV[j], y: flatUV[j + 1])); j += 2 }
+            while j + 1 < flatUV.count { coords.append(CGPoint(x: CGFloat(flatUV[j]), y: CGFloat(flatUV[j + 1]))); j += 2 }
             let indices: [Int32] = flatIdx.map { Int32(clamping: $0) }
             let indexData = indices.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
-            let element = SCNGeometryElement(data: indexData, primitiveType: .triangles, bytesPerIndex: MemoryLayout<Int32>.stride)
+            let element = SCNGeometryElement(data: indexData, primitiveType: .triangles, primitiveCount: indices.count, bytesPerIndex: MemoryLayout<Int32>.stride)
             let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices),
                                                  SCNGeometrySource(textureCoordinates: coords)],
                                        elements: [element])
@@ -3655,7 +3655,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             let out = engine.stepArrow(with: ["x": arrow.position.x, "y": arrow.position.y, "z": arrow.position.z,
                                              "vx": arrow.velocity.x, "vy": arrow.velocity.y, "vz": arrow.velocity.z,
                                              "life": arrow.life],
-                                       player: [playerPos.x, playerPos.y - 0.7, playerPos.z], dt: Double(dt))
+                                       player: [playerPos.x as NSNumber, (playerPos.y - 0.7) as NSNumber, playerPos.z as NSNumber], dt: Double(dt))
             arrow.position = SIMD3<Float>((out["x"] as? NSNumber)?.floatValue ?? arrow.position.x,
                                           (out["y"] as? NSNumber)?.floatValue ?? arrow.position.y,
                                           (out["z"] as? NSNumber)?.floatValue ?? arrow.position.z)
