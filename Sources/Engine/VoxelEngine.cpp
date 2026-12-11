@@ -963,13 +963,15 @@ std::vector<Edit> Engine::generateTestChunkEdits(int cx, int cz) const {
 ChunkMesh Engine::buildChunkMesh(int cx, int cz) const {
     static const int kDirs[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
     // Same corner order + UV assignment as the previous Swift mesher.
+    // Corner order matches the original Swift mesher exactly so face
+    // textures keep the same orientation as before the C++ port.
     static const float kCorners[6][4][3] = {
-        {{1,0,0},{1,1,0},{1,1,1},{1,0,1}},
-        {{0,0,1},{0,1,1},{0,1,0},{0,0,0}},
+        {{1,0,1},{1,0,0},{1,1,0},{1,1,1}},
+        {{0,0,0},{0,0,1},{0,1,1},{0,1,0}},
         {{0,1,1},{1,1,1},{1,1,0},{0,1,0}},
         {{0,0,0},{1,0,0},{1,0,1},{0,0,1}},
-        {{1,0,1},{1,1,1},{0,1,1},{0,0,1}},
-        {{0,0,0},{0,1,0},{1,1,0},{1,0,0}}
+        {{0,0,1},{0,1,1},{1,1,1},{1,0,1}},
+        {{1,0,0},{1,1,0},{0,1,0},{0,0,0}}
     };
     static const float kUVs[4][2] = {{0,0},{0,1},{1,1},{1,0}};
 
