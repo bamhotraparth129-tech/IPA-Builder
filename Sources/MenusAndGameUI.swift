@@ -419,6 +419,7 @@ struct VoxelGameView: View {
                     }
                 }
                 .transition(.opacity)
+                .allowsHitTesting(false)  // never block buttons/camera touches
             }
 
             Image(systemName: "plus")
@@ -1044,15 +1045,15 @@ struct MoveHoldButton: View {
             .frame(width: 44, height: 44)
             .background(isPressed ? Color.white.opacity(0.35) : Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.25), lineWidth: 1))
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        if !isPressed { isPressed = true; onPress() }
-                    }
-                    .onEnded { _ in
-                        isPressed = false; onRelease()
-                    }
-            )
+            // Long-press (duration 0) fires reliably on touch-down/up for
+            // hold-to-move buttons; DragGesture could miss a stationary hold.
+            .onLongPressGesture(minimumDuration: 0, pressing: { pressing in
+                if pressing {
+                    if !isPressed { isPressed = true; onPress() }
+                } else {
+                    isPressed = false; onRelease()
+                }
+            }, perform: {})
     }
 }
 

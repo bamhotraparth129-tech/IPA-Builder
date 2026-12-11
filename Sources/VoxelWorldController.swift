@@ -4412,7 +4412,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     func respawnPlayer() {
         let spawn = customSpawnCoord ?? BlockCoord(x: 0, y: highestSolidY(atX: 0, z: 6) + 1, z: 6)
         let groundY = highestSolidY(atX: spawn.x, z: spawn.z)
-        playerPos = SIMD3<Float>(Float(spawn.x) + 0.5, Float(groundY) + 2.2, Float(spawn.z) + 0.5)
+        playerPos = SIMD3<Float>(Float(spawn.x) + 0.5, Float(groundY) + 2.65, Float(spawn.z) + 0.5)
         verticalVelocity = 0
         fallStartY = nil
         health = 20
