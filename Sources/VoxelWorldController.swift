@@ -496,7 +496,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         let r = engine.scanTreasureNear(x: Double(playerPos.x), y: Double(playerPos.y), z: Double(playerPos.z))
         guard (r["found"] as? NSNumber)?.boolValue == true else {
             treasureCompassTarget = nil
-            treasureCompassText = "No mapped treasure nearby \u00b7 explore more ocean"
+            treasureCompassText = "No mapped treasure nearby \u{00B7} explore more ocean"
             statusMessage = treasureCompassText
             return
         }
@@ -509,7 +509,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         let dz = Float(tz) - playerPos.z
         let bearing = atan2(dx, -dz) * 180 / .pi
         let normalized = (Int(bearing.rounded()) + 360) % 360
-        treasureCompassText = "Treasure \u00b7 \(Int(dist))m \u00b7 bearing \(normalized)\u00b0 \u00b7 X:\(tx) Z:\(tz)"
+        treasureCompassText = "Treasure \u{00B7} \(Int(dist))m \u{00B7} bearing \(normalized)\u{00B0} \u{00B7} X:\(tx) Z:\(tz)"
         statusMessage = treasureCompassText
         unlockAchievement("deep_sea_cartographer")
         if mobs.contains(where: { $0.kind == .dolphin && simd_distance($0.position, playerPos) < 18 }) {
