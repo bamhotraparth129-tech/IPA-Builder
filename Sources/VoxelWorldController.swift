@@ -160,6 +160,27 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     // the interactive main-thread path while preserving save order.
     private let saveQueue = DispatchQueue(label: "Minerva.WorldSave", qos: .utility)
 
+    // MARK: - C++ mechanics core + non-freezing streaming
+    // Game mechanics live in Sources/Engine/VoxelEngine.cpp behind
+    // MVMinervaEngine. Swift keeps SceneKit/SwiftUI glue only (see
+    // README-FREEZE-UI-REPAIR.txt). World loading, chunk generation and
+    // meshing never run synchronously on the main thread any more.
+    private let engine = MVMinervaEngine()
+    private let chunkWorkerQueue = DispatchQueue(label: "Minerva.ChunkWorker", qos: .utility, attributes: .concurrent)
+    @Published var isWorldLoading: Bool = false
+    private var worldLoadStarted = false
+    private var lastStreamCenter: ChunkCoord?
+    private var streamGeneration: UInt64 = 0
+    private var streamDesired: Set<ChunkCoord> = []
+    private var pendingChunkJobs: [ChunkCoord] = []
+    private var chunkJobsInFlight: Set<ChunkCoord> = []
+    private var chunkMeshInstalls: [(ChunkCoord, MVChunkMesh)] = []
+    private var dirtyChunkMeshes: Set<ChunkCoord> = []
+    private var chunkMeshesInFlight: Set<ChunkCoord> = []
+    private var lastChunkInstallTime: TimeInterval = 0
+    private var savePending = false
+    private var lastSaveEnqueueTime: TimeInterval = 0
+
     private let chunkSize = 12
     private let chunkRadius = 1
     private let maxViewDistance: Float = 24.0
@@ -241,8 +262,9 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         scene.rootNode.addChildNode(remotePeerNode)
         scene.rootNode.addChildNode(highlightNode)
 
-        loadOrGenerateWorld()
-        respawnPlayer()
+        // Deferred + asynchronous: init must return immediately so the menu
+        // (and first frame) never wait on save decoding / world generation.
+        beginLoadingWorld()
     }
 
     private func seedStartingInventory() {
@@ -430,12 +452,11 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     func enchantmentCost(_ kind: EnchantmentKind) -> Int {
-        kind.baseCost * (enchantmentLevel(kind) + 1)
+        engine.enchantmentCost(forBase: kind.baseCost, level: enchantmentLevel(kind))
     }
 
     private func totalXPRequired(forLevel level: Int) -> Int {
-        guard level > 0 else { return 0 }
-        return (0..<level).reduce(0) { partial, currentLevel in partial + 7 + currentLevel * 3 }
+        engine.totalXPRequired(forLevel: level)
     }
 
     func canEnchant(_ kind: EnchantmentKind) -> Bool {
@@ -471,6 +492,34 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     func scanForTreasure() {
+        // C++ nearest-chest scan; Swift formats the compass text.
+        let r = engine.scanTreasureNear(x: Double(playerPos.x), y: Double(playerPos.y), z: Double(playerPos.z))
+        guard (r["found"] as? NSNumber)?.boolValue == true else {
+            treasureCompassTarget = nil
+            treasureCompassText = "No mapped treasure nearby \u00b7 explore more ocean"
+            statusMessage = treasureCompassText
+            return
+        }
+        let tx = (r["x"] as? NSNumber)?.intValue ?? 0
+        let tz = (r["z"] as? NSNumber)?.intValue ?? 0
+        let ty = (r["y"] as? NSNumber)?.intValue ?? 0
+        let dist = (r["dist"] as? NSNumber)?.floatValue ?? 0
+        treasureCompassTarget = BlockCoord(x: tx, y: ty, z: tz)
+        let dx = Float(tx) - playerPos.x
+        let dz = Float(tz) - playerPos.z
+        let bearing = atan2(dx, -dz) * 180 / .pi
+        let normalized = (Int(bearing.rounded()) + 360) % 360
+        treasureCompassText = "Treasure \u00b7 \(Int(dist))m \u00b7 bearing \(normalized)\u00b0 \u00b7 X:\(tx) Z:\(tz)"
+        statusMessage = treasureCompassText
+        unlockAchievement("deep_sea_cartographer")
+        if mobs.contains(where: { $0.kind == .dolphin && simd_distance($0.position, playerPos) < 18 }) {
+            dolphinGuideAchievementTimer = 8
+            unlockAchievement("dolphin_friend")
+            statusMessage = "Dolphin nearby! Follow it toward the treasure"
+        }
+    }
+
+    func scanForTreasureLegacy() {
         let origin = BlockCoord(x: Int(floor(playerPos.x)), y: Int(floor(playerPos.y)), z: Int(floor(playerPos.z)))
         let candidates = blocks.compactMap { coord, type -> (BlockCoord, Float)? in
             guard type == .chest else { return nil }
@@ -686,6 +735,18 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func miningPower(for block: BlockType) -> Double {
+        // C++ formula (tool/tier/efficiency/haste/water/fatigue included).
+        if gameMode == .creative { return .infinity }
+        return engine.miningPower(forBlockName: block.rawValue, tool: toolIndex(selectedTool),
+                                  tier: tierIndex(toolTier), toolDurability: toolDurability,
+                                  efficiency: enchantmentLevel(.efficiency),
+                                  hasHaste: (activePotionEffects[.haste] ?? 0) > 0,
+                                  underwater: isUnderwater,
+                                  fatigue: gameMode == .survival && miningFatigueRemaining > 0,
+                                  creative: false)
+    }
+
+    private func miningPowerLegacy(for block: BlockType) -> Double {
         if gameMode == .creative { return .infinity }
         let condition = toolDurability > 0 ? 1.0 : 0.18
         let tierMultiplier: Double
@@ -1246,7 +1307,244 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         scene.rootNode.addChildNode(cameraNode)
     }
 
+    // MARK: - Engine bridge helpers
+
+    private func dimensionIndex(_ d: GameDimension) -> Int {
+        switch d { case .overworld: return 0; case .hell: return 1; case .endgame: return 2 }
+    }
+    private func toolIndex(_ t: ToolKind) -> Int {
+        switch t { case .pickaxe: return 0; case .axe: return 1; case .shovel: return 2; case .sword: return 3; case .fishingRod: return 4 }
+    }
+    private func tierIndex(_ t: GearTier) -> Int {
+        switch t { case .wood: return 0; case .iron: return 1; case .diamond: return 2 }
+    }
+    private func dragonPhaseIndex(_ p: DragonPhase) -> Int {
+        switch p { case .circling: return 0; case .diving: return 1; case .perching: return 2 }
+    }
+    private func dragonPhase(_ i: Int) -> DragonPhase {
+        switch i { case 1: return .diving; case 2: return .perching; default: return .circling }
+    }
+
+    /// Mirror one block into the Swift-side dictionaries/nodes (no mesh work).
+    private func applyMirroredEdit(_ coord: BlockCoord, _ type: BlockType?) {
+        guard let type else {
+            blocks.removeValue(forKey: coord)
+            blockNodes[coord]?.removeFromParentNode()
+            blockNodes.removeValue(forKey: coord)
+            return
+        }
+        blocks[coord] = type
+        let isChunkMeshBlock = (0...11).contains(coord.y) && !type.isTranslucent && type != .door && type != .bed
+        if isChunkMeshBlock {
+            if let existing = blockNodes.removeValue(forKey: coord) { existing.removeFromParentNode() }
+            if type.emitsLight && type != .redstoneLamp {
+                let lightAnchor = SCNNode()
+                lightAnchor.position = coord.scnVector
+                lightAnchor.name = "block_\(coord.x)_\(coord.y)_\(coord.z)"
+                configureBlockLight(on: lightAnchor, for: type)
+                blocksRootNode.addChildNode(lightAnchor)
+                blockNodes[coord] = lightAnchor
+            }
+        } else if let existing = blockNodes[coord] {
+            existing.geometry = sharedGeometries[type]
+            existing.position = coord.scnVector
+            existing.renderingOrder = type.isTranslucent ? 10 : 0
+            configureBlockLight(on: existing, for: type)
+        } else {
+            let node = SCNNode(geometry: sharedGeometries[type])
+            node.position = coord.scnVector
+            node.name = "block_\(coord.x)_\(coord.y)_\(coord.z)"
+            node.renderingOrder = type.isTranslucent ? 10 : 0
+            configureBlockLight(on: node, for: type)
+            blocksRootNode.addChildNode(node)
+            blockNodes[coord] = node
+        }
+    }
+
+    /// Mark chunk mesh(es) dirty; rebuilt coalesced off the main thread.
+    /// Border edits also dirty the neighbouring chunk (seam faces).
+    private func markChunkMeshDirty(_ coord: BlockCoord) {
+        let cc = chunkCoord(forWorldX: coord.x, z: coord.z)
+        if loadedChunks.contains(cc) { dirtyChunkMeshes.insert(cc) }
+        let lx = ((coord.x % chunkSize) + chunkSize) % chunkSize
+        let lz = ((coord.z % chunkSize) + chunkSize) % chunkSize
+        if lx == 0 { let n = ChunkCoord(cx: cc.cx - 1, cz: cc.cz); if loadedChunks.contains(n) { dirtyChunkMeshes.insert(n) } }
+        if lx == chunkSize - 1 { let n = ChunkCoord(cx: cc.cx + 1, cz: cc.cz); if loadedChunks.contains(n) { dirtyChunkMeshes.insert(n) } }
+        if lz == 0 { let n = ChunkCoord(cx: cc.cx, cz: cc.cz - 1); if loadedChunks.contains(n) { dirtyChunkMeshes.insert(n) } }
+        if lz == chunkSize - 1 { let n = ChunkCoord(cx: cc.cx, cz: cc.cz + 1); if loadedChunks.contains(n) { dirtyChunkMeshes.insert(n) } }
+        pumpDirtyChunkMeshes()
+    }
+
+    private func pumpDirtyChunkMeshes() {
+        while chunkMeshesInFlight.count < 2, let chunk = dirtyChunkMeshes.first {
+            dirtyChunkMeshes.remove(chunk)
+            if chunkMeshesInFlight.contains(chunk) { dirtyChunkMeshes.insert(chunk); break }
+            chunkMeshesInFlight.insert(chunk)
+            let gen = streamGeneration
+            chunkWorkerQueue.async { [weak self] in
+                guard let self else { return }
+                let mesh = self.engine.mesh(forChunkX: chunk.cx, z: chunk.cz)
+                DispatchQueue.main.async {
+                    self.chunkMeshesInFlight.remove(chunk)
+                    if gen == self.streamGeneration || self.loadedChunks.contains(chunk) {
+                        self.chunkMeshInstalls.append((chunk, mesh))
+                    }
+                    self.pumpDirtyChunkMeshes()
+                }
+            }
+        }
+    }
+
+    /// Install at most one finished chunk mesh per call (time-budgeted).
+    private func processChunkMeshInstalls() {
+        guard !chunkMeshInstalls.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastChunkInstallTime < 0.016 { return }
+        lastChunkInstallTime = now
+        let (chunk, mesh) = chunkMeshInstalls.removeFirst()
+        installChunkMesh(chunk, mesh)
+    }
+
+    private func floatArray(_ data: Data) -> [Float] {
+        data.withUnsafeBytes { raw in Array(raw.bindMemory(to: Float.self)) }
+    }
+    private func uint32Array(_ data: Data) -> [UInt32] {
+        data.withUnsafeBytes { raw in Array(raw.bindMemory(to: UInt32.self)) }
+    }
+
+    private func installChunkMesh(_ chunk: ChunkCoord, _ mesh: MVChunkMesh) {
+        chunkMeshNodes[chunk]?.removeFromParentNode()
+        chunkMeshNodes.removeValue(forKey: chunk)
+        let container = SCNNode()
+        container.name = "chunk_\(chunk.cx)_\(chunk.cz)"
+        for (blockKey, group) in mesh.groups {
+            let idx = blockKey.intValue - 1
+            guard BlockType.allCases.indices.contains(idx),
+                  let positionsData = group["positions"], let uvsData = group["uvs"],
+                  let indicesData = group["indices"] else { continue }
+            let type = BlockType.allCases[idx]
+            let flatPos = floatArray(positionsData)
+            let flatUV = floatArray(uvsData)
+            let flatIdx = uint32Array(indicesData)
+            guard !flatIdx.isEmpty else { continue }
+            var vertices: [SCNVector3] = []
+            vertices.reserveCapacity(flatPos.count / 3)
+            var i = 0
+            while i + 2 < flatPos.count { vertices.append(SCNVector3(flatPos[i], flatPos[i + 1], flatPos[i + 2])); i += 3 }
+            var coords: [CGPoint] = []
+            coords.reserveCapacity(flatUV.count / 2)
+            var j = 0
+            while j + 1 < flatUV.count { coords.append(CGPoint(x: flatUV[j], y: flatUV[j + 1])); j += 2 }
+            let indices = flatIdx.map { Int32(clamping: $0) }
+            let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices),
+                                                 SCNGeometrySource(textureCoordinates: coords)],
+                                       elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
+            let material = SCNMaterial()
+            material.diffuse.contents = type.previewImage
+            material.diffuse.magnificationFilter = .nearest
+            material.diffuse.minificationFilter = .nearest
+            material.isDoubleSided = false
+            geometry.materials = [material]
+            container.addChildNode(SCNNode(geometry: geometry))
+        }
+        guard !container.childNodes.isEmpty else { return }
+        chunkMeshesRootNode.addChildNode(container)
+        chunkMeshNodes[chunk] = container
+    }
+
+    private func retargetChunkStreaming() {
+        let px = Int(floor(playerPos.x)); let pz = Int(floor(playerPos.z))
+        let center = chunkCoord(forWorldX: px, z: pz)
+        if lastStreamCenter != center {
+            lastStreamCenter = center
+            streamGeneration &+= 1
+        }
+        var desired: Set<ChunkCoord> = []
+        for dx in -chunkRadius...chunkRadius {
+            for dz in -chunkRadius...chunkRadius {
+                desired.insert(ChunkCoord(cx: center.cx + dx, cz: center.cz + dz))
+            }
+        }
+        streamDesired = desired
+        for chunk in loadedChunks.subtracting(desired) {
+            unloadChunk(chunk)
+            loadedChunks.remove(chunk)
+        }
+        let missing = desired.subtracting(loadedChunks).subtracting(chunkJobsInFlight)
+        pendingChunkJobs = missing.sorted { lhs, rhs in
+            let ldx = lhs.cx - center.cx, ldz = lhs.cz - center.cz
+            let rdx = rhs.cx - center.cx, rdz = rhs.cz - center.cz
+            let ld = ldx * ldx + ldz * ldz, rd = rdx * rdx + rdz * rdz
+            if ld != rd { return ld < rd }
+            if lhs.cx != rhs.cx { return lhs.cx < rhs.cx }
+            return lhs.cz < rhs.cz
+        }
+    }
+
+    private func pumpChunkStreaming() {
+        var started = 0
+        while started < 2, let next = pendingChunkJobs.first {
+            pendingChunkJobs.removeFirst()
+            if loadedChunks.contains(next) || chunkJobsInFlight.contains(next) { continue }
+            guard streamDesired.contains(next) else { continue }
+            started += 1
+            generateChunk(next)
+        }
+    }
+
+    /// Apply one engine edit dictionary to the Swift mirror.
+    private func applyEngineEdit(_ e: [String: Any], markModified: Bool) {
+        let coord = BlockCoord(x: (e["x"] as? NSNumber)?.intValue ?? 0,
+                               y: (e["y"] as? NSNumber)?.intValue ?? 0,
+                               z: (e["z"] as? NSNumber)?.intValue ?? 0)
+        let name = e["t"] as? String ?? ""
+        if name.isEmpty {
+            applyMirroredEdit(coord, nil)
+        } else if let type = BlockType(rawValue: name) {
+            applyMirroredEdit(coord, type)
+        }
+        if markModified { modifiedCoords.insert(coord) }
+        markChunkMeshDirty(coord)
+    }
+
     func loadOrGenerateWorld() {
+        // Compatibility entry point (slot/dimension switches call this):
+        // always reload through the asynchronous path.
+        worldLoadStarted = false
+        beginLoadingWorld()
+    }
+
+    func beginLoadingWorld() {
+        guard !worldLoadStarted else { return }
+        worldLoadStarted = true
+        isWorldLoading = true
+        statusMessage = "Loading world\u{2026}"
+        let url = saveURL
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var snapshot: SavedWorldSnapshot?
+            var legacyEntries: [SavedVoxelEntry]?
+            if let data = try? Data(contentsOf: url) {
+                if let snap = try? JSONDecoder().decode(SavedWorldSnapshot.self, from: data) {
+                    snapshot = snap
+                } else if let entries = try? JSONDecoder().decode([SavedVoxelEntry].self, from: data) {
+                    legacyEntries = entries
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.applyLoadedWorld(snapshot: snapshot, legacyEntries: legacyEntries)
+            }
+        }
+    }
+
+    private func applyLoadedWorld(snapshot: SavedWorldSnapshot?, legacyEntries: [SavedVoxelEntry]?) {
+        streamGeneration &+= 1
+        lastStreamCenter = nil
+        pendingChunkJobs.removeAll()
+        chunkJobsInFlight.removeAll()
+        chunkMeshInstalls.removeAll()
+        dirtyChunkMeshes.removeAll()
+        chunkMeshesInFlight.removeAll()
+
         clearAllBlockNodes()
         clearAllChunkMeshes()
         clearAllMobs()
@@ -1282,8 +1580,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         var savedBoatState: SavedBoatState? = nil
         var savedPets: [SavedPetEntry]? = nil
 
-        if let data = try? Data(contentsOf: saveURL) {
-            if let snap = try? JSONDecoder().decode(SavedWorldSnapshot.self, from: data) {
+        if let snap = snapshot {
                 if let savedInventory = snap.inventory {
                     inventory = Dictionary(uniqueKeysWithValues: savedInventory.compactMap { key, value in
                         guard let type = BlockType(rawValue: key) else { return nil }
@@ -1360,16 +1657,25 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                 for c in snap.crops {
                     cropStages[BlockCoord(x: c.x, y: c.y, z: c.z)] = c.stage
                 }
-            } else if let entries = try? JSONDecoder().decode([SavedVoxelEntry].self, from: data) {
+        } else if let entries = legacyEntries {
                 for entry in entries {
                     let coord = BlockCoord(x: entry.x, y: entry.y, z: entry.z)
                     blocks[coord] = entry.type
                     modifiedCoords.insert(coord)
                 }
             }
-        }
 
-        updateChunksAroundPlayer(force: true)
+        // Seed the C++ world with the saved delta so mechanics, meshing and
+        // the scheduler all see exactly the player's world. Generation and
+        // meshing then stream in off the main thread (no world-open freeze).
+        let seedEdits: [[String: Any]] = blocks.map { coord, type in
+            ["x": coord.x, "y": coord.y, "z": coord.z, "t": type.rawValue]
+        }
+        engine.resetWorld(forDimension: dimensionIndex(activeDimension), seedWorldEdits: seedEdits)
+        isWorldLoading = false
+        respawnPlayer()
+        retargetChunkStreaming()
+        pumpChunkStreaming()
         applyRestoredBlockVisualStates()
         if let savedBoatState, activeDimension == .overworld {
             let restoredBoat = makeBoatNode()
@@ -1385,7 +1691,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         // Terrain and the player become visible first, avoiding a long blank/frozen
         // transition while dozens of animated SceneKit nodes are created.
         statusMessage = "World loaded. Preparing nearby creatures…"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self else { return }
             if UserDefaults.standard.object(forKey: "minerva.mobSpawning") as? Bool != false {
                 self.spawnMobsNearPlayer(aroundX: 0, z: 0)
@@ -1424,6 +1730,18 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     func regenerateNewWorld() {
+        // Finish earlier queued writes before deleting this world's save file.
+        saveQueue.sync {}
+        if FileManager.default.fileExists(atPath: saveURL.path) {
+            try? FileManager.default.removeItem(at: saveURL)
+        }
+        engine.resetWorld(forDimension: dimensionIndex(activeDimension), seedWorldEdits: [])
+        worldLoadStarted = false
+        loadOrGenerateWorld()
+        statusMessage = "Reset \(activeDimension.rawValue)"
+    }
+
+    func regenerateNewWorldLegacy() {
         // Finish earlier queued writes before deleting this world's save file.
         saveQueue.sync {}
         if FileManager.default.fileExists(atPath: saveURL.path) {
@@ -1489,6 +1807,17 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func updateChunksAroundPlayer(force: Bool = false) {
+        // Streaming is retargeted at most every 0.75s by the render loop;
+        // generation/meshing happen on the worker queue (generateChunk),
+        // mesh installs are budgeted one-per-frame (processChunkMeshInstalls).
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force && now - lastChunkMaintenanceTime < 0.75 { return }
+        lastChunkMaintenanceTime = now
+        retargetChunkStreaming()
+        pumpChunkStreaming()
+    }
+
+    private func updateChunksAroundPlayerLegacy(force: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         if !force && now - lastChunkMaintenanceTime < 1.75 { return }
         lastChunkMaintenanceTime = now
@@ -1550,6 +1879,13 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     // MARK: - Face-Culled Chunk Mesh Builder
 
     private func rebuildMergedChunkNode(_ chunk: ChunkCoord) {
+        // Async + coalesced: marks the chunk dirty and builds the C++ mesh
+        // on a worker queue. Call sites no longer stall the main thread.
+        dirtyChunkMeshes.insert(chunk)
+        pumpDirtyChunkMeshes()
+    }
+
+    private func rebuildMergedChunkNodeLegacy(_ chunk: ChunkCoord) {
         chunkMeshNodes[chunk]?.removeFromParentNode()
         chunkMeshNodes.removeValue(forKey: chunk)
 
@@ -1620,6 +1956,72 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func generateChunk(_ chunk: ChunkCoord) {
+        // Runs entirely off the main thread: C++ generation -> engine apply
+        // -> C++ mesh. The main thread only mirrors edits into dictionaries
+        // (bulk, no per-block mesh rebuilds) and queues the mesh install.
+        guard !loadedChunks.contains(chunk), !chunkJobsInFlight.contains(chunk) else { return }
+        chunkJobsInFlight.insert(chunk)
+        let dimIdx = dimensionIndex(activeDimension)
+        chunkWorkerQueue.async { [weak self] in
+            guard let self else { return }
+            let edits = self.engine.generatedEdits(forChunkX: chunk.cx, z: chunk.cz, dimension: dimIdx)
+            self.engine.applyGeneratedEdits(edits)
+            let mesh = self.engine.mesh(forChunkX: chunk.cx, z: chunk.cz)
+            let spawns = self.engine.drainPendingMobSpawns()
+            let loot = self.engine.drainPendingChestLoot()
+            let cropStagesFound = self.engine.drainGeneratedCropStages()
+            DispatchQueue.main.async {
+                self.chunkJobsInFlight.remove(chunk)
+                for e in edits {
+                    let coord = BlockCoord(x: (e["x"] as? NSNumber)?.intValue ?? 0,
+                                           y: (e["y"] as? NSNumber)?.intValue ?? 0,
+                                           z: (e["z"] as? NSNumber)?.intValue ?? 0)
+                    let name = e["t"] as? String ?? ""
+                    if name.isEmpty { self.applyMirroredEdit(coord, nil) }
+                    else if let type = BlockType(rawValue: name) { self.applyMirroredEdit(coord, type) }
+                }
+                for e in cropStagesFound {
+                    let coord = BlockCoord(x: (e["x"] as? NSNumber)?.intValue ?? 0,
+                                           y: (e["y"] as? NSNumber)?.intValue ?? 0,
+                                           z: (e["z"] as? NSNumber)?.intValue ?? 0)
+                    self.cropStages[coord] = (e["stage"] as? NSNumber)?.intValue ?? 0
+                }
+                for e in loot {
+                    let x = (e["x"] as? NSNumber)?.intValue ?? 0
+                    let y = (e["y"] as? NSNumber)?.intValue ?? 0
+                    let z = (e["z"] as? NSNumber)?.intValue ?? 0
+                    let key = "\(x),\(y),\(z)"
+                    if self.chestStorage[key] == nil, let items = e["items"] as? [String: NSNumber] {
+                        self.chestStorage[key] = items.mapValues { $0.intValue }
+                    }
+                }
+                for s in spawns {
+                    guard self.mobs.count < 48 else { break }
+                    let kindName = s["kind"] as? String ?? "Sheep"
+                    guard let kind = MobKind(rawValue: kindName) else { continue }
+                    let pos = SIMD3<Float>((s["x"] as? NSNumber)?.floatValue ?? 0,
+                                           (s["y"] as? NSNumber)?.floatValue ?? 0,
+                                           (s["z"] as? NSNumber)?.floatValue ?? 0)
+                    if kind == .guardian, (s["elder"] as? NSNumber)?.boolValue == true {
+                        self.spawnElderGuardian(at: pos)
+                    }
+                }
+                self.loadedChunks.insert(chunk)
+                if self.streamDesired.contains(chunk) {
+                    self.chunkMeshInstalls.append((chunk, mesh))
+                    // Neighbours may need seam faces now this chunk exists.
+                    for dc in [ChunkCoord(cx: chunk.cx - 1, cz: chunk.cz), ChunkCoord(cx: chunk.cx + 1, cz: chunk.cz),
+                               ChunkCoord(cx: chunk.cx, cz: chunk.cz - 1), ChunkCoord(cx: chunk.cx, cz: chunk.cz + 1)] {
+                        if self.loadedChunks.contains(dc) { self.dirtyChunkMeshes.insert(dc) }
+                    }
+                    self.pumpDirtyChunkMeshes()
+                }
+                self.pumpChunkStreaming()
+            }
+        }
+    }
+
+    private func generateChunkLegacy(_ chunk: ChunkCoord) {
         let minX = chunk.cx * chunkSize
         let maxX = minX + chunkSize - 1
         let minZ = chunk.cz * chunkSize
@@ -2609,6 +3011,25 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func assignVillagerDestinations(_ villager: WorldMob) {
+        // C++ bounded nearest-block searches (bed + profession station).
+        func engineNearest(_ type: BlockType) -> SIMD3<Float>? {
+            let r = engine.nearestBlockOfTypeName(type.rawValue, x: Double(villager.position.x), y: Double(villager.position.y), z: Double(villager.position.z))
+            guard (r["found"] as? NSNumber)?.boolValue == true else { return nil }
+            return SIMD3<Float>(Float((r["x"] as? NSNumber)?.intValue ?? 0) + 0.5,
+                                Float((r["y"] as? NSNumber)?.intValue ?? 0) + 1,
+                                Float((r["z"] as? NSNumber)?.intValue ?? 0) + 0.5)
+        }
+        if let bed = engineNearest(.bed) { villager.homePosition = bed }
+        let preferred: BlockType
+        switch villager.profession {
+        case .farmer: preferred = .crop
+        case .miner: preferred = .furnace
+        case .builder: preferred = .craftingTable
+        }
+        if let station = engineNearest(preferred) { villager.workstationPosition = station }
+    }
+
+    private func assignVillagerDestinationsLegacy(_ villager: WorldMob) {
         let nearbyBeds = blocks.keys.filter { blocks[$0] == .bed }
         if let bed = nearbyBeds.min(by: { a, b in
             let da = simd_distance(SIMD3<Float>(Float(a.x) + 0.5, Float(a.y) + 1, Float(a.z) + 0.5), villager.position)
@@ -2648,6 +3069,16 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func buildVillagerPath(from start: SIMD3<Float>, to target: SIMD3<Float>) -> [SIMD3<Float>] {
+        // C++ BFS (radius 20, 700-cell cap) over the engine world.
+        engine.villagerPath(fromX: Double(start.x), y: Double(start.y), z: Double(start.z),
+                            toX: Double(target.x), y: Double(target.y), z: Double(target.z)).map { c in
+            SIMD3<Float>((c["x"] as? NSNumber)?.floatValue ?? 0,
+                         (c["y"] as? NSNumber)?.floatValue ?? 0,
+                         (c["z"] as? NSNumber)?.floatValue ?? 0)
+        }
+    }
+
+    private func buildVillagerPathLegacy(from start: SIMD3<Float>, to target: SIMD3<Float>) -> [SIMD3<Float>] {
         let startCell = VillagerPathCell(x: Int(floor(start.x)), z: Int(floor(start.z)))
         let goalCell = VillagerPathCell(x: Int(floor(target.x)), z: Int(floor(target.z)))
         if startCell == goalCell { return [] }
@@ -3108,6 +3539,191 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func updateMobsArrowsAndDrops(dt: Float) {
+        // C++ owns mob decisions (see Engine::mobStep): snapshot every mob,
+        // step once, write state back, then apply events to nodes/audio.
+        // Arrows step through the engine too; weather/drops/orbs are pure
+        // SceneKit-node glue and stay here.
+        ensureVillageGuardian()
+        let playerGround = SIMD3<Float>(playerPos.x, playerPos.y - 1.0, playerPos.z)
+        let snapshot: [[String: Any]] = mobs.map { mob in
+            ["kind": mob.kind.rawValue, "x": mob.position.x, "y": mob.position.y, "z": mob.position.z,
+             "yaw": mob.yaw, "hp": mob.hp, "wander": mob.wanderTimer, "cooldown": mob.attackCooldown,
+             "vy": mob.velocityY, "kbx": mob.knockback.x, "kbz": mob.knockback.y,
+             "tamed": mob.isTamed, "sitting": mob.isSitting, "guarding": mob.isGuarding,
+             "guardMoving": mob.petGuardMoving, "baby": mob.isBaby, "elder": mob.isElderGuardian,
+             "age": mob.ageTimer, "petRegen": mob.petRegenTimer, "love": mob.loveTimer,
+             "breed": mob.breedCooldown, "raidCD": mob.raidDamageCooldown,
+             "fuse": mob.creeperFuseRemaining, "primed": mob.isCreeperPrimed,
+             "phase": dragonPhaseIndex(mob.dragonPhase), "phaseTimer": mob.dragonPhaseTimer,
+             "healTimer": mob.dragonHealTimer, "sleeping": mob.isSleeping,
+             "hasGuard": mob.guardPosition != nil,
+             "gx": mob.guardPosition?.x ?? 0, "gy": mob.guardPosition?.y ?? 0, "gz": mob.guardPosition?.z ?? 0,
+             "hasHome": mob.homePosition != nil,
+             "hx": mob.homePosition?.x ?? 0, "hy": mob.homePosition?.y ?? 0, "hz": mob.homePosition?.z ?? 0,
+             "hasWork": mob.workstationPosition != nil,
+             "wx": mob.workstationPosition?.x ?? 0, "wy": mob.workstationPosition?.y ?? 0, "wz": mob.workstationPosition?.z ?? 0,
+             "idHash": UInt32(truncatingIfNeeded: mob.id.hashValue)]
+        }
+        let crystalNear = ((engine.nearestBlockOfTypeName(BlockType.endCrystal.rawValue, x: Double(playerPos.x), y: Double(playerPos.y), z: Double(playerPos.z))["found"] as? NSNumber)?.boolValue == true)
+        let context: [String: Any] = ["px": playerPos.x, "py": playerPos.y, "pz": playerPos.z, "pyaw": yaw,
+                                     "night": isNightMode, "dolphinGuide": dolphinGuideAchievementTimer > 0,
+                                     "hasTreasure": treasureCompassTarget != nil,
+                                     "tx": Float(treasureCompassTarget?.x ?? 0), "tz": Float(treasureCompassTarget?.z ?? 0),
+                                     "time": ProcessInfo.processInfo.systemUptime, "crystal": crystalNear]
+        let result = engine.mobStep(withMobs: snapshot, dt: Double(dt), context: context)
+        if (result["fatigue"] as? NSNumber)?.boolValue == true { miningFatigueRemaining = max(miningFatigueRemaining, 0.35) }
+        let updated = (result["mobs"] as? [[String: Any]]) ?? []
+        for (index, state) in updated.enumerated() where mobs.indices.contains(index) {
+            let mob = mobs[index]
+            mob.position = SIMD3<Float>((state["x"] as? NSNumber)?.floatValue ?? mob.position.x,
+                                        (state["y"] as? NSNumber)?.floatValue ?? mob.position.y,
+                                        (state["z"] as? NSNumber)?.floatValue ?? mob.position.z)
+            mob.yaw = (state["yaw"] as? NSNumber)?.floatValue ?? mob.yaw
+            mob.hp = (state["hp"] as? NSNumber)?.intValue ?? mob.hp
+            mob.wanderTimer = (state["wander"] as? NSNumber)?.floatValue ?? mob.wanderTimer
+            mob.attackCooldown = (state["cooldown"] as? NSNumber)?.floatValue ?? mob.attackCooldown
+            mob.velocityY = (state["vy"] as? NSNumber)?.floatValue ?? mob.velocityY
+            mob.knockback = SIMD2<Float>((state["kbx"] as? NSNumber)?.floatValue ?? 0,
+                                          (state["kbz"] as? NSNumber)?.floatValue ?? 0)
+            mob.petGuardMoving = (state["guardMoving"] as? NSNumber)?.boolValue ?? mob.petGuardMoving
+            mob.petRegenTimer = (state["petRegen"] as? NSNumber)?.floatValue ?? mob.petRegenTimer
+            mob.loveTimer = (state["love"] as? NSNumber)?.floatValue ?? mob.loveTimer
+            mob.breedCooldown = (state["breed"] as? NSNumber)?.floatValue ?? mob.breedCooldown
+            mob.raidDamageCooldown = (state["raidCD"] as? NSNumber)?.floatValue ?? mob.raidDamageCooldown
+            mob.creeperFuseRemaining = (state["fuse"] as? NSNumber)?.floatValue ?? mob.creeperFuseRemaining
+            mob.isCreeperPrimed = (state["primed"] as? NSNumber)?.boolValue ?? mob.isCreeperPrimed
+            mob.dragonPhase = dragonPhase((state["phase"] as? NSNumber)?.intValue ?? 0)
+            mob.dragonPhaseTimer = (state["phaseTimer"] as? NSNumber)?.floatValue ?? mob.dragonPhaseTimer
+            mob.dragonHealTimer = (state["healTimer"] as? NSNumber)?.floatValue ?? mob.dragonHealTimer
+            mob.isSleeping = (state["sleeping"] as? NSNumber)?.boolValue ?? mob.isSleeping
+            mob.isBaby = (state["baby"] as? NSNumber)?.boolValue ?? mob.isBaby
+            mob.ageTimer = (state["age"] as? NSNumber)?.floatValue ?? mob.ageTimer
+            mob.node.position = SCNVector3(mob.position.x, mob.position.y, mob.position.z)
+            mob.node.eulerAngles.y = mob.yaw
+            if mob.isBaby {
+                let growth = 0.55 + 0.45 * (1.0 - mob.ageTimer / 120.0)
+                mob.node.scale = SCNVector3(growth, growth, growth)
+            }
+        }
+        for event in (result["events"] as? [[String: Any]]) ?? [] {
+            let type = event["type"] as? String ?? ""
+            let mobIndex = (event["mob"] as? NSNumber)?.intValue ?? -1
+            let otherIndex = (event["other"] as? NSNumber)?.intValue ?? -1
+            func vec(_ prefix: String) -> SIMD3<Float> {
+                SIMD3<Float>((event[prefix + "x"] as? NSNumber)?.floatValue ?? 0,
+                            (event[prefix + "y"] as? NSNumber)?.floatValue ?? 0,
+                            (event[prefix + "z"] as? NSNumber)?.floatValue ?? 0)
+            }
+            switch type {
+            case "arrow":
+                spawnArrow(from: vec("f"), toward: vec("t"), fiery: (event["fiery"] as? NSNumber)?.boolValue == true)
+            case "explode":
+                if mobs.indices.contains(mobIndex) { explodeCreeper(mobs[mobIndex]) }
+            case "damagePlayer":
+                applyDamage(max(1, (event["damage"] as? NSNumber)?.intValue ?? 1), reason: "Mob attack")
+            case "damageMob":
+                if mobs.indices.contains(otherIndex) {
+                    let victim = mobs[otherIndex]
+                    victim.node.removeFromParentNode()
+                    if victim.kind == .villager {
+                        statusMessage = "A village villager was lost during the night raid"
+                    }
+                }
+            default:
+                break
+            }
+        }
+        // Deaths: hostiles and villagers whose hp hit zero this step.
+        let defeated = mobs.filter { $0.hp <= 0 }
+        if !defeated.isEmpty {
+            let villagerLost = defeated.contains { $0.kind == .villager }
+            let ids = Set(defeated.map(\.id))
+            for mob in defeated { mob.node.removeFromParentNode() }
+            mobs.removeAll { ids.contains($0.id) }
+            if villagerLost {
+                statusMessage = "A village villager was lost during the night raid"
+                saveWorld()
+            }
+        }
+        syncBossHUD()
+        // Arrows: C++ integration + hit tests.
+        var expiredArrows: [Int] = []
+        for idx in arrows.indices {
+            let arrow = arrows[idx]
+            let out = engine.stepArrow(with: ["x": arrow.position.x, "y": arrow.position.y, "z": arrow.position.z,
+                                             "vx": arrow.velocity.x, "vy": arrow.velocity.y, "vz": arrow.velocity.z,
+                                             "life": arrow.life],
+                                       player: [playerPos.x, playerPos.y - 0.7, playerPos.z], dt: Double(dt))
+            arrow.position = SIMD3<Float>((out["x"] as? NSNumber)?.floatValue ?? arrow.position.x,
+                                          (out["y"] as? NSNumber)?.floatValue ?? arrow.position.y,
+                                          (out["z"] as? NSNumber)?.floatValue ?? arrow.position.z)
+            arrow.velocity = SIMD3<Float>((out["vx"] as? NSNumber)?.floatValue ?? arrow.velocity.x,
+                                          (out["vy"] as? NSNumber)?.floatValue ?? arrow.velocity.y,
+                                          (out["vz"] as? NSNumber)?.floatValue ?? arrow.velocity.z)
+            arrow.life = (out["life"] as? NSNumber)?.floatValue ?? arrow.life
+            arrow.node.position = SCNVector3(arrow.position.x, arrow.position.y, arrow.position.z)
+            if (out["hitPlayer"] as? NSNumber)?.boolValue == true {
+                applyDamage(arrow.damage, reason: arrow.damage >= 4 ? "Fire projectile" : "Skeleton arrow")
+                expiredArrows.append(idx)
+            } else if (out["hitSolid"] as? NSNumber)?.boolValue == true || (out["expired"] as? NSNumber)?.boolValue == true {
+                expiredArrows.append(idx)
+            }
+        }
+        for idx in expiredArrows.reversed() where arrows.indices.contains(idx) {
+            arrows[idx].node.removeFromParentNode()
+            arrows.remove(at: idx)
+        }
+        // Weather particles (node glue).
+        if weather != .clear && activeDimension == .overworld {
+            let fallSpeed: Float = (weather == .rain) ? 11.0 : 3.2
+            for wNode in weatherNodes {
+                var ny = Float(wNode.position.y) - fallSpeed * dt
+                var nx = Float(wNode.position.x) + (weather == .snowstorm ? 1.4 * dt : 0)
+                if ny < 2.0 {
+                    ny = 15.0
+                    nx = playerPos.x + Float.random(in: -12...12)
+                    wNode.position.z = playerPos.z + Float.random(in: -12...12)
+                }
+                wNode.position.x = nx
+                wNode.position.y = ny
+            }
+        }
+        // Dropped items + XP orbs (node glue; collection side-effects inline).
+        var collectedIndices: [Int] = []
+        for idx in droppedItems.indices {
+            let item = droppedItems[idx]
+            item.bobPhase += dt * 3.5
+            item.node.position = SCNVector3(item.position.x, item.position.y + sin(item.bobPhase) * 0.08, item.position.z)
+            item.node.eulerAngles.y += dt * 2.0
+            if simd_distance(item.position, playerGround) < 1.65 { collectedIndices.append(idx) }
+        }
+        for idx in collectedIndices.reversed() where droppedItems.indices.contains(idx) {
+            let item = droppedItems[idx]
+            item.node.removeFromParentNode()
+            droppedItems.remove(at: idx)
+            _ = addItems(1, of: item.blockType)
+            SoundEngine.shared.play(.pickup)
+            statusMessage = "Picked up \(item.blockType.rawValue)"
+        }
+        var collectedOrbIndices: [Int] = []
+        for idx in experienceOrbs.indices {
+            let orb = experienceOrbs[idx]
+            orb.bobPhase += dt * 4.2
+            orb.node.position = SCNVector3(orb.position.x, orb.position.y + sin(orb.bobPhase) * 0.10, orb.position.z)
+            orb.node.eulerAngles.y += dt * 2.8
+            if simd_distance(orb.position, playerGround) < 1.8 { collectedOrbIndices.append(idx) }
+        }
+        for idx in collectedOrbIndices.reversed() where experienceOrbs.indices.contains(idx) {
+            let orb = experienceOrbs.remove(at: idx)
+            orb.node.removeFromParentNode()
+            experiencePoints += orb.value
+            statusMessage = "+\(orb.value) XP \u{2022} Level \(experienceLevel)"
+            SoundEngine.shared.play(.pickup)
+            saveWorld()
+        }
+    }
+
+    private func updateMobsArrowsAndDropsLegacy(dt: Float) {
         ensureVillageGuardian()
         let playerGround = SIMD3<Float>(playerPos.x, playerPos.y - 1.0, playerPos.z)
         var defeatedVillagerIDs: [UUID] = []
@@ -3576,6 +4192,16 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func setBlockInternal(coord: BlockCoord, type: BlockType, markModified: Bool = true) {
+        // Mirror into Swift dictionaries/nodes, sync the C++ world, and mark
+        // the chunk mesh dirty (rebuilt async) instead of rebuilding it
+        // synchronously on every single block change.
+        if markModified { modifiedCoords.insert(coord) }
+        applyMirroredEdit(coord, type)
+        engine.applyLocalEdit(x: coord.x, y: coord.y, z: coord.z, typeName: type.rawValue)
+        markChunkMeshDirty(coord)
+    }
+
+    private func setBlockInternalLegacy(coord: BlockCoord, type: BlockType, markModified: Bool = true) {
         blocks[coord] = type
         if markModified { modifiedCoords.insert(coord) }
 
@@ -3632,6 +4258,23 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func removeBlockInternal(coord: BlockCoord, markModified: Bool = true) {
+        if markModified { modifiedCoords.insert(coord) }
+        openDoors.remove(coord)
+        redstoneToggledDoors.remove(coord)
+        openedChests.remove(coord)
+        chestStorage.removeValue(forKey: chestKey(for: coord))
+        activeLevers.remove(coord)
+        activePressurePlates.remove(coord)
+        activeButtons.removeValue(forKey: coord)
+        poweredRedstoneLamps.remove(coord)
+        extendedPistons.remove(coord)
+        cropStages.removeValue(forKey: coord)
+        applyMirroredEdit(coord, nil)
+        engine.applyLocalEdit(x: coord.x, y: coord.y, z: coord.z, typeName: "")
+        markChunkMeshDirty(coord)
+    }
+
+    private func removeBlockInternalLegacy(coord: BlockCoord, markModified: Bool = true) {
         blocks.removeValue(forKey: coord)
         if markModified { modifiedCoords.insert(coord) }
         openDoors.remove(coord)
@@ -3674,6 +4317,27 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     func saveWorld() {
+        // Coalescing debounce: at most one snapshot build + encode every
+        // 1.5s no matter how many call sites fire (edits, arrows, timers).
+        // flushPendingSave() runs on the 10Hz main tick.
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastSaveEnqueueTime < 1.5 {
+            savePending = true
+            return
+        }
+        lastSaveEnqueueTime = now
+        savePending = false
+        performSaveWorld()
+    }
+
+    private func flushPendingSave() {
+        guard savePending else { return }
+        savePending = false
+        lastSaveEnqueueTime = ProcessInfo.processInfo.systemUptime
+        performSaveWorld()
+    }
+
+    private func performSaveWorld() {
         let entries = modifiedCoords.compactMap { coord -> SavedVoxelEntry? in
             blocks[coord].map { SavedVoxelEntry(x: coord.x, y: coord.y, z: coord.z, type: $0) }
         }
@@ -3757,7 +4421,8 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         isUnderwater = false
         drowningTimer = 0
         oxygenTickTimer = 0
-        updateChunksAroundPlayer(force: true)
+        retargetChunkStreaming()
+        pumpChunkStreaming()
         updateCameraTransform()
         syncPlayerHUD()
     }
@@ -3785,10 +4450,8 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func highestSolidY(atX x: Int, z: Int) -> Int {
-        for y in stride(from: 20, through: 0, by: -1) {
-            if let b = blocks[BlockCoord(x: x, y: y, z: z)], !b.isPassable { return y }
-        }
-        return 1
+        // C++ engine (terrain fallback covers not-yet-streamed columns).
+        engine.highestSolidY(atX: x, z: z)
     }
 
     private func syncPlayerHUD() {
@@ -3903,34 +4566,13 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         var hazardHit: String?
 
         if isInBoat, let boat = boatNode {
-            let steer = moveInput.x
-            if abs(steer) > 0.05 { yaw -= steer * dt * 1.75 }
-            let forward = moveInput.y
-            boatSpeed += forward * 7.0 * dt
-            boatSpeed *= pow(0.985, dt * 60.0)
-            boatSpeed = max(-2.8, min(8.0, boatSpeed))
-            let dx = -sin(yaw) * boatSpeed * dt
-            let dz = -cos(yaw) * boatSpeed * dt
-            let candidateX = Float(boat.position.x) + dx
-            let candidateZ = Float(boat.position.z) + dz
-            let waterY = Int(floor(Float(boat.position.y) - 0.8))
-            let hullSamples = [
-                (0.0, 0.0), (-0.48, -0.58), (0.48, -0.58),
-                (-0.48, 0.58), (0.48, 0.58)
-            ]
-            let supportedSamples = hullSamples.reduce(into: 0) { count, sample in
-                let cell = BlockCoord(x: Int(floor(candidateX + Float(sample.0))),
-                                      y: waterY,
-                                      z: Int(floor(candidateZ + Float(sample.1))))
-                if blocks[cell] == .water { count += 1 }
-            }
-            if supportedSamples >= 3 {
-                boat.position.x = candidateX
-                boat.position.z = candidateZ
-                boatTravelDistance += abs(boatSpeed * dt)
-            } else {
-                boatSpeed *= 0.68
-            }
+            // C++ boat physics; Swift animates paddles/hull from the result.
+            let br = engine.stepBoat(with: ["x": boat.position.x, "y": boat.position.y, "z": boat.position.z, "yaw": yaw, "speed": boatSpeed, "steer": moveInput.x, "forward": moveInput.y, "dt": dt, "time": time])
+            yaw = (br["yaw"] as? NSNumber)?.floatValue ?? yaw
+            boatSpeed = (br["speed"] as? NSNumber)?.floatValue ?? boatSpeed
+            boat.position.x = (br["x"] as? NSNumber)?.floatValue ?? boat.position.x
+            boat.position.z = (br["z"] as? NSNumber)?.floatValue ?? boat.position.z
+            boatTravelDistance += (br["travelled"] as? NSNumber)?.floatValue ?? 0
             boat.eulerAngles.y = yaw
             let rowingFactor = min(1.0, abs(boatSpeed) / 5.0)
             boat.eulerAngles.x = -min(0.045, rowingFactor * 0.045) * (boatSpeed >= 0 ? 1 : -1)
@@ -3954,6 +4596,26 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                 DispatchQueue.main.async { self.unlockAchievement("sailor") }
             }
         } else {
+        // C++ player physics: movement, auto-step, swimming, gravity and
+        // landing — one authoritative step in VoxelEngine.cpp. jump()
+        // sets verticalVelocity = 6.2, which the engine reads as vy.
+        let dolphinNear = mobs.contains(where: { $0.kind == .dolphin && simd_distance($0.position, playerPos) < 5.0 })
+        let pState: [String: Any] = ["x": playerPos.x, "y": playerPos.y, "z": playerPos.z, "vy": verticalVelocity, "hasFall": fallStartY != nil, "fallY": fallStartY ?? 0, "yaw": yaw, "moveX": moveInput.x, "moveY": moveInput.y, "dt": dt, "creative": gameMode == .creative, "sprint": isSprinting, "stamina": stamina, "hunger": hunger, "speedPotion": (activePotionEffects[.speed] ?? 0) > 0, "dolphinNear": dolphinNear, "jumpVel": 0]
+        let doorsArr: [[String: Any]] = openDoors.map { ["x": $0.x, "y": $0.y, "z": $0.z] }
+        let po = engine.stepPlayer(with: pState, openDoors: doorsArr)
+        playerPos = SIMD3<Float>((po["x"] as? NSNumber)?.floatValue ?? playerPos.x, (po["y"] as? NSNumber)?.floatValue ?? playerPos.y, (po["z"] as? NSNumber)?.floatValue ?? playerPos.z)
+        verticalVelocity = (po["vy"] as? NSNumber)?.floatValue ?? verticalVelocity
+        fallStartY = ((po["hasFall"] as? NSNumber)?.boolValue == true) ? ((po["fallY"] as? NSNumber)?.floatValue ?? 0) : nil
+        headSubmerged = (po["headSubmerged"] as? NSNumber)?.boolValue ?? false
+        _ = (po["inWater"] as? NSNumber)?.boolValue ?? false
+        landedFallDamage = (po["fallDamage"] as? NSNumber)?.intValue ?? 0
+        if (po["magma"] as? NSNumber)?.boolValue == true {
+            hazardTimer += dt
+            if hazardTimer >= 0.9 { hazardTimer = 0; hazardHit = "Magma burn" }
+        } else {
+            hazardTimer = 0
+        }
+        if false {
         let potionSpeedBoost: Float = (activePotionEffects[.speed] ?? 0) > 0 ? 1.45 : 1.0
         let dolphinGrace: Float = mobs.contains(where: { $0.kind == .dolphin && simd_distance($0.position, playerPos) < 5.0 }) ? 1.28 : 1.0
         let sprintBoost: Float = canSprint ? 1.65 : 1.0
@@ -4027,6 +4689,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         }
 
         }
+        } // if false (legacy inline physics)
         mobSimulationAccumulator += dt
         if mobSimulationAccumulator >= (1.0 / 20.0) {
             let simulationDelta = min(0.10, mobSimulationAccumulator)
@@ -4075,77 +4738,37 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         let weatherCycleToApply = pendingWeatherCycle
         pendingWeatherCycle = false
 
-        DispatchQueue.main.async {
+        // Inline 10Hz tick (the old code hopped through DispatchQueue.main.async
+        // every frame, piling up stale closures under load).
+        do {
             self.connectedPeerCount = self.lanManager.connectedPeers.count
             self.isUnderwater = headSubmerged
-            if self.gameMode == .survival {
-                self.oxygenTickTimer += dt
-                if self.oxygenTickTimer >= 1.0 {
-                    self.oxygenTickTimer -= 1.0
-                    if headSubmerged && (self.activePotionEffects[.waterBreathing] ?? 0) <= 0 {
-                        self.oxygen = max(0, self.oxygen - 1)
-                    } else {
-                        self.oxygen = min(10, self.oxygen + 1)
-                    }
-                }
-                if headSubmerged && (self.activePotionEffects[.waterBreathing] ?? 0) <= 0 {
-                    self.drowningTimer += dt
-                    if self.oxygen == 0 && self.drowningTimer >= 1.5 {
-                        self.drowningTimer = 0
-                        self.applyDamage(2, reason: "Drowning")
-                    }
-                } else {
-                    self.drowningTimer = 0
-                }
-                if canSprint && wishLen > 0.01 {
-                    self.stamina = max(0, self.stamina - Double(dt) * 19.0)
-                    self.staminaRecoveryDelay = 0.65
-                    if self.stamina <= 0 { self.isSprinting = false }
-                } else {
-                    self.staminaRecoveryDelay = max(0, self.staminaRecoveryDelay - dt)
-                    if self.staminaRecoveryDelay <= 0 {
-                        let recoveryRate = (self.weather == .snowstorm && self.activeDimension == .overworld) ? 8.0 : 13.0
-                        self.stamina = min(100, self.stamina + Double(dt) * recoveryRate)
-                    }
-                }
-            } else {
-                self.oxygen = 10
-                self.stamina = 100
-                self.isSprinting = false
-                self.drowningTimer = 0
-                self.oxygenTickTimer = 0
-            }
+            // C++ survival tick: oxygen/drowning/stamina (creative resets).
+            let survState: [String: Any] = ["health": self.health, "hunger": self.hunger, "oxygen": self.oxygen, "stamina": self.stamina, "oxygenTick": self.oxygenTickTimer, "drown": self.drowningTimer, "stamDelay": self.staminaRecoveryDelay, "regenTick": self.regenerationTickTimer, "natRegen": self.naturalRegenerationTimer, "starve": self.starvationTimer]
+            let survInput: [String: Any] = ["dt": dt, "survival": self.gameMode == .survival, "headSubmerged": headSubmerged, "moving": wishLen > 0.01, "canSprint": canSprint, "waterBreathing": (self.activePotionEffects[.waterBreathing] ?? 0) > 0, "regeneration": (self.activePotionEffects[.regeneration] ?? 0) > 0, "snowstorm": self.weather == .snowstorm && self.activeDimension == .overworld, "overworld": self.activeDimension == .overworld, "drainHunger": shouldDrainHunger]
+            let so = self.engine.tickSurvival(with: survState, input: survInput)
+            self.health = (so["health"] as? NSNumber)?.intValue ?? self.health
+            self.hunger = (so["hunger"] as? NSNumber)?.intValue ?? self.hunger
+            self.oxygen = (so["oxygen"] as? NSNumber)?.intValue ?? self.oxygen
+            self.stamina = (so["stamina"] as? NSNumber)?.doubleValue ?? self.stamina
+            self.oxygenTickTimer = (so["oxygenTick"] as? NSNumber)?.floatValue ?? self.oxygenTickTimer
+            self.drowningTimer = (so["drown"] as? NSNumber)?.floatValue ?? self.drowningTimer
+            self.staminaRecoveryDelay = (so["stamDelay"] as? NSNumber)?.floatValue ?? self.staminaRecoveryDelay
+            self.regenerationTickTimer = (so["regenTick"] as? NSNumber)?.floatValue ?? self.regenerationTickTimer
+            self.naturalRegenerationTimer = (so["natRegen"] as? NSNumber)?.floatValue ?? self.naturalRegenerationTimer
+            self.starvationTimer = (so["starve"] as? NSNumber)?.floatValue ?? self.starvationTimer
+            if (so["sprintOff"] as? NSNumber)?.boolValue == true { self.isSprinting = false }
+            if ((so["drownDamage"] as? NSNumber)?.intValue ?? 0) > 0 { self.applyDamage(2, reason: "Drowning") }
             for effect in Array(self.activePotionEffects.keys) {
                 let remaining = max(0, (self.activePotionEffects[effect] ?? 0) - dt)
                 if remaining <= 0 { self.activePotionEffects.removeValue(forKey: effect) }
                 else { self.activePotionEffects[effect] = remaining }
             }
-            if (self.activePotionEffects[.regeneration] ?? 0) > 0 && self.health < 20 {
-                self.regenerationTickTimer += dt
-                if self.regenerationTickTimer >= 3.0 {
-                    self.regenerationTickTimer = 0
-                    self.health = min(20, self.health + 1)
-                }
-            } else { self.regenerationTickTimer = 0 }
-
-            // Survival-style natural regeneration at high hunger, and starvation
-            // pressure when the food bar has been empty for a sustained period.
-            if self.gameMode == .survival && self.hunger >= 18 && self.health > 0 && self.health < 20 {
-                self.naturalRegenerationTimer += dt
-                if self.naturalRegenerationTimer >= 4.0 {
-                    self.naturalRegenerationTimer = 0
-                    self.health = min(20, self.health + 1)
-                    self.hunger = max(0, self.hunger - 1)
-                }
-            } else { self.naturalRegenerationTimer = 0 }
-
-            if self.gameMode == .survival && self.hunger == 0 && self.health > 1 {
-                self.starvationTimer += dt
-                if self.starvationTimer >= 8.0 {
-                    self.starvationTimer = 0
-                    self.applyDamage(1, reason: "Starvation")
-                }
-            } else { self.starvationTimer = 0 }
+            // Potion regeneration, natural regeneration and starvation are
+            // handled inside the C++ survival tick above (tickSurvival).
+            if ((so["starveDamage"] as? NSNumber)?.intValue ?? 0) > 0 {
+                self.applyDamage(1, reason: "Starvation")
+            }
             if let nextNight = nightToApply { self.isNightMode = nextNight }
             if weatherCycleToApply { self.cycleWeather() }
             if shouldUpdateSky { self.applySkyLighting(progress: updatedNight) }
@@ -4163,16 +4786,34 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             if shouldSyncNet {
                 self.broadcastPlayerPosition()
             }
-            if self.gameMode == .survival && shouldDrainHunger && self.hunger > 0 {
-                self.hunger = max(0, self.hunger - 1)
-            }
+            // Hunger drain is applied by the C++ survival tick (drainHunger).
             if landedFallDamage > 0 { self.applyDamage(landedFallDamage, reason: "Fall damage") }
             if let hazard = hazardHit { self.applyDamage(2, reason: hazard) }
+            self.processChunkMeshInstalls()
+            self.flushPendingSave()
             self.syncPlayerHUD()
         }
     }
 
     private func tickFurnace(dt: Double) {
+        // C++ furnace state machine; Swift applies inventory side-effects.
+        let r = engine.tickFurnace(queued: queuedSmeltCount, burn: furnaceBurnRemaining,
+                                   progress: furnaceSmeltProgress,
+                                   coalAvailable: count(for: .coalOre) > 0, dt: dt)
+        if (r["consumedCoal"] as? NSNumber)?.boolValue == true {
+            inventory[.coalOre] = max(0, count(for: .coalOre) - 1)
+        }
+        queuedSmeltCount = (r["queued"] as? NSNumber)?.intValue ?? queuedSmeltCount
+        furnaceBurnRemaining = (r["burn"] as? NSNumber)?.doubleValue ?? furnaceBurnRemaining
+        furnaceSmeltProgress = (r["progress"] as? NSNumber)?.doubleValue ?? furnaceSmeltProgress
+        if ((r["smelted"] as? NSNumber)?.intValue ?? 0) > 0 {
+            foodInventory[.cookedMutton] = foodCount(for: .cookedMutton) + 1
+            SoundEngine.shared.play(.eat)
+            statusMessage = "Furnace smelted +1 Cooked Mutton"
+        }
+    }
+
+    private func tickFurnaceLegacy(dt: Double) {
         guard queuedSmeltCount > 0 || furnaceBurnRemaining > 0 else {
             furnaceSmeltProgress = 0
             return
@@ -4197,6 +4838,11 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func stepFallingBlocks() {
+        // C++ budgeted tick over its active-cell set (no full-world sort).
+        for e in engine.stepFallingBlocks() { applyEngineEdit(e, markModified: true) }
+    }
+
+    private func stepFallingBlocksLegacy() {
         for coord in blocks.keys.sorted(by: { $0.y < $1.y }) {
             guard let b = blocks[coord], b.obeysGravity, coord.y > 1 else { continue }
             let below = BlockCoord(x: coord.x, y: coord.y - 1, z: coord.z)
@@ -4208,6 +4854,10 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func stepFlowingWater() {
+        for e in engine.stepFlowingWater() { applyEngineEdit(e, markModified: false) }
+    }
+
+    private func stepFlowingWaterLegacy() {
         let waterCoords = blocks.filter { $0.value == .water }.map { $0.key }.prefix(40)
         let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)]
         for coord in waterCoords {
@@ -4243,6 +4893,21 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func stepCropGrowth() {
+        // C++ growth/hydration rules; Swift mirrors stages into nodes.
+        // (The old code also tinted nodes through shared geometries, which
+        // retinted every crop of that type at once; scale-only now.)
+        for c in engine.stepCropGrowth(rain: weather == .rain, snowstorm: weather == .snowstorm, overworld: activeDimension == .overworld) {
+            let coord = BlockCoord(x: (c["x"] as? NSNumber)?.intValue ?? 0,
+                                   y: (c["y"] as? NSNumber)?.intValue ?? 0,
+                                   z: (c["z"] as? NSNumber)?.intValue ?? 0)
+            let stage = (c["stage"] as? NSNumber)?.intValue ?? 0
+            cropStages[coord] = stage
+            blockNodes[coord]?.scale = SCNVector3(1.0, CGFloat(0.45 + Double(stage) * 0.22), 1.0)
+        }
+        saveWorld()
+    }
+
+    private func stepCropGrowthLegacy() {
         cropGrowthCycle += 1
         for (coord, type) in blocks where type == .crop {
             let currentStage = cropStages[coord] ?? 0
@@ -4270,6 +4935,18 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func decayNearbyLeaves(around brokenCoord: BlockCoord) {
+        // C++ decay rule (7x6x7 scan, log support within 2 cells).
+        for cell in engine.decayedLeavesAround(x: brokenCoord.x, y: brokenCoord.y, z: brokenCoord.z) {
+            let c = BlockCoord(x: (cell["x"] as? NSNumber)?.intValue ?? 0,
+                               y: (cell["y"] as? NSNumber)?.intValue ?? 0,
+                               z: (cell["z"] as? NSNumber)?.intValue ?? 0)
+            spawnBreakParticles(at: c, color: BlockType.leaves.particleColor)
+            removeBlockInternal(coord: c)
+            spawnDroppedItem(type: .leaves, at: c)
+        }
+    }
+
+    private func decayNearbyLeavesLegacy(around brokenCoord: BlockCoord) {
         let logTypes: Set<BlockType> = [.wood, .spruceLog, .birchLog]
         for dx in -3...3 {
             for dy in -1...4 {
@@ -4767,6 +5444,19 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func poweredCoordsFromActiveLevers() -> Set<BlockCoord> {
+        // C++ BFS power propagation (same 48-cell rule as before).
+        let sources = activeLevers.union(activePressurePlates).union(Set(activeButtons.keys))
+        let arr: [[String: Any]] = sources.map { ["x": $0.x, "y": $0.y, "z": $0.z] }
+        var out: Set<BlockCoord> = []
+        for c in engine.poweredCoords(fromSources: arr) {
+            out.insert(BlockCoord(x: (c["x"] as? NSNumber)?.intValue ?? 0,
+                                  y: (c["y"] as? NSNumber)?.intValue ?? 0,
+                                  z: (c["z"] as? NSNumber)?.intValue ?? 0))
+        }
+        return out
+    }
+
+    private func poweredCoordsFromActiveLeversLegacy() -> Set<BlockCoord> {
         var powered: Set<BlockCoord> = []
         let dirs = [
             BlockCoord(x: 1, y: 0, z: 0), BlockCoord(x: -1, y: 0, z: 0),
@@ -4794,6 +5484,31 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func updateRedstoneSensors(at time: TimeInterval) {
+        // C++ pressure-plate sensing over its tracked plate set (no full
+        // world scan every 0.12s). Node scaling stays Swift-side.
+        let mobPositions: [[NSNumber]] = mobs.map { [$0.position.x as NSNumber, $0.position.y as NSNumber, $0.position.z as NSNumber] }
+        let pressed = engine.pressedPlates(forPlayer: [playerPos.x as NSNumber, playerPos.y as NSNumber, playerPos.z as NSNumber], mobs: mobPositions)
+        var nextPressed: Set<BlockCoord> = []
+        for c in pressed {
+            nextPressed.insert(BlockCoord(x: (c["x"] as? NSNumber)?.intValue ?? 0,
+                                          y: (c["y"] as? NSNumber)?.intValue ?? 0,
+                                          z: (c["z"] as? NSNumber)?.intValue ?? 0))
+        }
+        let expired = activeButtons.filter { $0.value <= time }.map(\.key)
+        for coord in expired { activeButtons.removeValue(forKey: coord) }
+        if nextPressed != activePressurePlates || !expired.isEmpty {
+            let changed = activePressurePlates.symmetricDifference(nextPressed)
+            activePressurePlates = nextPressed
+            for coord in changed {
+                blockNodes[coord]?.scale = nextPressed.contains(coord)
+                    ? SCNVector3(1.0, 0.55, 1.0)
+                    : SCNVector3(1.0, 1.0, 1.0)
+            }
+            recalculateRedstoneCircuits(around: nextPressed.first ?? BlockCoord(x: 0, y: 0, z: 0))
+        }
+    }
+
+    private func updateRedstoneSensorsLegacy(at time: TimeInterval) {
         var nextPressed: Set<BlockCoord> = []
         for (coord, type) in blocks where type == .pressurePlate {
             let center = SIMD3<Float>(Float(coord.x) + 0.5, Float(coord.y), Float(coord.z) + 0.5)

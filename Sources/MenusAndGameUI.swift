@@ -399,6 +399,28 @@ struct VoxelGameView: View {
             VoxelSceneView(controller: world)
                 .ignoresSafeArea()
 
+            // Shown while the save is decoded / the world streams in on
+            // background queues (the old code froze on a blank screen here).
+            if world.isWorldLoading {
+                ZStack {
+                    Color.black.opacity(0.55).ignoresSafeArea()
+                    VStack(spacing: 14) {
+                        ProgressView()
+                            .scaleEffect(1.4)
+                            .tint(.white)
+                        Text("Loading world\u{2026}")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                        Text("Terrain is generating in the C++ engine; chunks stream in around you.")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.75))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 32)
+                    }
+                }
+                .transition(.opacity)
+            }
+
             Image(systemName: "plus")
                 .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(.white)
