@@ -129,7 +129,13 @@ NSString* EventTypeName(MobEvent::Type t) {
 @implementation MVMinervaEngine {
     Engine _engine;
     std::mutex _mutex;
-    uint64_t _rngState = 0x4D494E45525641ull;  // "MINERVA"
+    uint64_t _rngState;  // seeded in -init ("MINERVA")
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) { _rngState = 0x4D494E45525641ull; }
+    return self;
 }
 
 - (NSString *)engineVersion {
@@ -347,9 +353,9 @@ NSString* EventTypeName(MobEvent::Type t) {
                                   static_cast<float>(player[2].doubleValue)}; }
     std::vector<std::array<float, 3>> ms;
     for (NSArray* m : mobs) {
-        if (m.count == 3) ms.push_back({static_cast<float>(m[0].doubleValue),
-                                        static_cast<float>(m[1].doubleValue),
-                                        static_cast<float>(m[2].doubleValue)});
+        if (m.count == 3) ms.push_back({static_cast<float>([(NSNumber *)m[0] doubleValue]),
+                                        static_cast<float>([(NSNumber *)m[1] doubleValue]),
+                                        static_cast<float>([(NSNumber *)m[2] doubleValue])});
     }
     auto pressed = _engine.pressedPressurePlates(p, ms);
     NSMutableArray* out = [NSMutableArray arrayWithCapacity:pressed.size()];
@@ -436,7 +442,7 @@ NSString* EventTypeName(MobEvent::Type t) {
 - (NSArray<NSDictionary<NSString *, id> *> *)decayedLeavesAroundX:(NSInteger)x y:(NSInteger)y z:(NSInteger)z {
     std::lock_guard<std::mutex> lock(_mutex);
     auto cells = decayedLeavesAround(
-        [this](int bx, int by, int bz) { return _engine.blockAt(bx, by, bz); },
+        [self](int bx, int by, int bz) { return self->_engine.blockAt(bx, by, bz); },
         Coord{static_cast<int>(x), static_cast<int>(y), static_cast<int>(z)});
     NSMutableArray* out = [NSMutableArray arrayWithCapacity:cells.size()];
     for (const Coord& c : cells) [out addObject:@{@"x": NumI(c.x), @"y": NumI(c.y), @"z": NumI(c.z)}];
