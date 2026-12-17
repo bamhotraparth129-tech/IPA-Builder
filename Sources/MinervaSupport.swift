@@ -186,21 +186,37 @@ final class LANMultiplayerManager: NSObject, ObservableObject, MCSessionDelegate
 
 // MARK: - Procedural 16x16 Pixel Texture Generator
 
-enum PixelTextureKind: Hashable {
+enum PixelTextureKind: Hashable, CaseIterable {
     case grassTop, grassSide, snowGrassSide, snow, dirt, stone, cobblestone, mossyCobble, stoneBricks, bricks, sandstone, bedrock
     case coalOre, ironOre, goldOre, diamondOre, emeraldOre, redstoneOre, quartzOre
     case woodSide, woodTop, spruceSide, birchSide, planks, sprucePlanks, birchPlanks, craftingTop, furnaceSide, bookshelfSide, bedTop, wool, clay, ice, leaves, crop, sand, glass, water
-    case torch, soulTorch, seaLantern, amethyst, redstoneDust, lever, piston, door, chest, tnt, portal, cloud
+    case torch, soulTorch, seaLantern, prismarine, amethyst, redstoneDust, lever, piston, door, chest, tnt, portal, cloud
     case netherrack, soulSand, glowstone, magma, endStone, obsidian, endCrystal
+    case foodBread, foodCookedMeat, foodRawMeat, foodCarrot, foodWheat, foodSeeds, foodRawFish, foodCookedFish
+    case potionHealing, potionStrength, potionSpeed, potionResistance, potionRegeneration, potionWaterBreathing, potionFireResistance, potionHaste
 }
 
 enum PixelTextureFactory {
+    private static let lock = NSLock()
     private static var cache: [PixelTextureKind: UIImage] = [:]
 
+    static func preloadAll() {
+        for kind in PixelTextureKind.allCases {
+            _ = image(for: kind)
+        }
+    }
+
     static func image(for kind: PixelTextureKind) -> UIImage {
-        if let cached = cache[kind] { return cached }
+        lock.lock()
+        if let cached = cache[kind] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
         let generated = render16x16(kind: kind)
+        lock.lock()
         cache[kind] = generated
+        lock.unlock()
         return generated
     }
 
@@ -220,7 +236,12 @@ enum PixelTextureFactory {
         let size = 16
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
-        format.opaque = ![.glass, .water, .torch, .soulTorch, .cloud, .ice, .redstoneDust, .portal, .lever, .crop].contains(kind)
+        let transparentKinds: Set<PixelTextureKind> = [
+            .glass, .water, .torch, .soulTorch, .cloud, .ice, .redstoneDust, .portal, .lever, .crop,
+            .foodBread, .foodCookedMeat, .foodRawMeat, .foodCarrot, .foodWheat, .foodSeeds, .foodRawFish, .foodCookedFish,
+            .potionHealing, .potionStrength, .potionSpeed, .potionResistance, .potionRegeneration, .potionWaterBreathing, .potionFireResistance, .potionHaste
+        ]
+        format.opaque = !transparentKinds.contains(kind)
 
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format)
         return renderer.image { ctx in
@@ -495,6 +516,85 @@ enum PixelTextureFactory {
         case .endCrystal:
             if (x + y) % 5 == 0 { return UIColor(red: 0.96, green: 0.74, blue: 1.0, alpha: 1.0) }
             return noise(x: x, y: y, seed: 307) < 50 ? UIColor(red: 0.68, green: 0.32, blue: 0.92, alpha: 1.0) : UIColor(red: 0.84, green: 0.52, blue: 0.99, alpha: 1.0)
+        case .prismarine:
+            let row = y / 4
+            let shiftedX = (x + (row % 2 == 0 ? 0 : 4)) % 16
+            if y % 4 == 3 || shiftedX % 8 == 0 { return UIColor(red: 0.14, green: 0.40, blue: 0.38, alpha: 1.0) }
+            let n = noise(x: x, y: y, seed: 313)
+            if n < 30 { return UIColor(red: 0.22, green: 0.58, blue: 0.55, alpha: 1.0) }
+            if n < 75 { return UIColor(red: 0.30, green: 0.72, blue: 0.66, alpha: 1.0) }
+            return UIColor(red: 0.42, green: 0.84, blue: 0.76, alpha: 1.0)
+        case .foodBread:
+            let dx = x - 7, dy = y - 8
+            if abs(dx) > 5 || abs(dy) > 3 { return .clear }
+            if abs(dx) == 5 || abs(dy) == 3 { return UIColor(red: 0.45, green: 0.25, blue: 0.08, alpha: 1.0) }
+            if y == 6 && x >= 5 && x <= 10 { return UIColor(red: 0.92, green: 0.74, blue: 0.36, alpha: 1.0) }
+            return (x + y) % 3 == 0 ? UIColor(red: 0.78, green: 0.52, blue: 0.20, alpha: 1.0) : UIColor(red: 0.86, green: 0.62, blue: 0.26, alpha: 1.0)
+        case .foodCookedMeat, .foodRawMeat:
+            let dist = (x - 8) * (x - 8) + (y - 8) * (y - 8) * 2
+            if dist > 34 { return .clear }
+            if dist > 23 { return UIColor(red: 0.35, green: 0.16, blue: 0.10, alpha: 1.0) }
+            if kind == .foodCookedMeat {
+                if x >= 6 && x <= 9 && y == 7 { return UIColor(red: 0.92, green: 0.84, blue: 0.72, alpha: 1.0) }
+                return (x + y) % 2 == 0 ? UIColor(red: 0.62, green: 0.28, blue: 0.16, alpha: 1.0) : UIColor(red: 0.74, green: 0.36, blue: 0.20, alpha: 1.0)
+            } else {
+                if x >= 6 && x <= 9 && y == 7 { return UIColor(red: 0.98, green: 0.88, blue: 0.88, alpha: 1.0) }
+                return (x + y) % 2 == 0 ? UIColor(red: 0.86, green: 0.28, blue: 0.28, alpha: 1.0) : UIColor(red: 0.94, green: 0.42, blue: 0.42, alpha: 1.0)
+            }
+        case .foodCarrot:
+            if y >= 3 && y <= 5 && x >= 9 && x <= 12 { return UIColor(red: 0.22, green: 0.68, blue: 0.20, alpha: 1.0) }
+            let diag = (12 - x) - (y - 4)
+            if x >= 4 && x <= 10 && y >= 5 && y <= 12 && abs(diag) <= 1 && (x + y) >= 11 && (x + y) <= 19 {
+                return (x + y) % 3 == 0 ? UIColor(red: 0.88, green: 0.42, blue: 0.08, alpha: 1.0) : UIColor(red: 0.98, green: 0.56, blue: 0.12, alpha: 1.0)
+            }
+            return .clear
+        case .foodWheat:
+            if x >= 6 && x <= 9 && y >= 3 && y <= 12 {
+                if y <= 6 { return (x + y) % 2 == 0 ? UIColor(red: 0.95, green: 0.82, blue: 0.28, alpha: 1.0) : UIColor(red: 0.82, green: 0.66, blue: 0.18, alpha: 1.0) }
+                if x == 7 || x == 8 { return UIColor(red: 0.76, green: 0.62, blue: 0.20, alpha: 1.0) }
+            }
+            return .clear
+        case .foodSeeds:
+            let spots = [(5,6),(6,6),(10,5),(9,8),(6,10),(10,11)]
+            for (sx, sy) in spots where x == sx && y == sy {
+                return (sx + sy) % 2 == 0 ? UIColor(red: 0.42, green: 0.74, blue: 0.24, alpha: 1.0) : UIColor(red: 0.64, green: 0.84, blue: 0.36, alpha: 1.0)
+            }
+            return .clear
+        case .foodRawFish, .foodCookedFish:
+            let dx = x - 8, dy = y - 8
+            let body = abs(dx) <= 4 && abs(dy) <= 2 && (abs(dx) + abs(dy) <= 5)
+            let tail = (x == 12 || x == 13) && abs(dy) <= 2 && !(x == 12 && dy == 0)
+            if !body && !tail { return .clear }
+            if x == 5 && y == 7 { return UIColor(red: 0.10, green: 0.12, blue: 0.16, alpha: 1.0) }
+            if kind == .foodCookedFish {
+                return (x + y) % 2 == 0 ? UIColor(red: 0.78, green: 0.52, blue: 0.30, alpha: 1.0) : UIColor(red: 0.90, green: 0.66, blue: 0.42, alpha: 1.0)
+            }
+            return (x + y) % 2 == 0 ? UIColor(red: 0.36, green: 0.68, blue: 0.82, alpha: 1.0) : UIColor(red: 0.56, green: 0.82, blue: 0.92, alpha: 1.0)
+        case .potionHealing, .potionStrength, .potionSpeed, .potionResistance, .potionRegeneration, .potionWaterBreathing, .potionFireResistance, .potionHaste:
+            // Cork & bottle neck
+            if y == 2 && x >= 7 && x <= 8 { return UIColor(red: 0.65, green: 0.44, blue: 0.22, alpha: 1.0) }
+            if (y == 3 || y == 4) && (x == 6 || x == 9) { return UIColor(red: 0.78, green: 0.90, blue: 0.98, alpha: 0.85) }
+            if y == 4 && (x == 7 || x == 8) { return UIColor(red: 0.88, green: 0.96, blue: 1.0, alpha: 0.55) }
+            // Flask outline
+            let inFlask = y >= 5 && y <= 13 && x >= 4 && x <= 11 && !(y == 5 && (x < 6 || x > 9)) && !(y == 13 && (x == 4 || x == 11))
+            if !inFlask { return .clear }
+            let isBorder = x == 4 || x == 11 || y == 13 || (y == 5 && (x == 6 || x == 9))
+            if isBorder { return UIColor(red: 0.78, green: 0.92, blue: 1.0, alpha: 0.92) }
+            if y <= 7 { return UIColor(red: 0.90, green: 0.97, blue: 1.0, alpha: 0.45) }
+            let liquid: UIColor
+            switch kind {
+            case .potionHealing: liquid = UIColor(red: 0.94, green: 0.20, blue: 0.26, alpha: 1.0)
+            case .potionStrength: liquid = UIColor(red: 0.88, green: 0.34, blue: 0.14, alpha: 1.0)
+            case .potionSpeed: liquid = UIColor(red: 0.42, green: 0.86, blue: 0.96, alpha: 1.0)
+            case .potionResistance: liquid = UIColor(red: 0.54, green: 0.58, blue: 0.68, alpha: 1.0)
+            case .potionRegeneration: liquid = UIColor(red: 0.96, green: 0.44, blue: 0.78, alpha: 1.0)
+            case .potionWaterBreathing: liquid = UIColor(red: 0.22, green: 0.54, blue: 0.96, alpha: 1.0)
+            case .potionFireResistance: liquid = UIColor(red: 0.98, green: 0.62, blue: 0.16, alpha: 1.0)
+            case .potionHaste: liquid = UIColor(red: 0.96, green: 0.84, blue: 0.22, alpha: 1.0)
+            default: liquid = .purple
+            }
+            if x == 6 && y >= 9 && y <= 11 { return UIColor.white.withAlphaComponent(0.75) }
+            return liquid
         }
     }
 }

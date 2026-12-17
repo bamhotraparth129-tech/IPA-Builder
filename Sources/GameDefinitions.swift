@@ -215,7 +215,7 @@ struct AchievementInfo: Identifiable {
     ]
 }
 
-enum PotionKind: String, CaseIterable, Identifiable {
+enum PotionKind: String, Codable, CaseIterable, Identifiable {
     case healing = "Healing"
     case strength = "Strength"
     case speed = "Swiftness"
@@ -226,6 +226,18 @@ enum PotionKind: String, CaseIterable, Identifiable {
     case haste = "Haste"
 
     var id: String { rawValue }
+    var previewImage: UIImage {
+        switch self {
+        case .healing: return PixelTextureFactory.image(for: .potionHealing)
+        case .strength: return PixelTextureFactory.image(for: .potionStrength)
+        case .speed: return PixelTextureFactory.image(for: .potionSpeed)
+        case .resistance: return PixelTextureFactory.image(for: .potionResistance)
+        case .regeneration: return PixelTextureFactory.image(for: .potionRegeneration)
+        case .waterBreathing: return PixelTextureFactory.image(for: .potionWaterBreathing)
+        case .fireResistance: return PixelTextureFactory.image(for: .potionFireResistance)
+        case .haste: return PixelTextureFactory.image(for: .potionHaste)
+        }
+    }
     var symbol: String {
         switch self {
         case .healing: return "cross.case.fill"
@@ -405,7 +417,7 @@ enum EnchantmentKind: String, CaseIterable, Identifiable {
     }
 }
 
-enum FoodKind: String, CaseIterable, Identifiable {
+enum FoodKind: String, Codable, CaseIterable, Identifiable {
     case bread = "Bread"
     case cookedMutton = "Cooked Mutton"
     case rawMutton = "Raw Mutton"
@@ -422,6 +434,18 @@ enum FoodKind: String, CaseIterable, Identifiable {
     case carrot = "Carrot"
 
     var id: String { rawValue }
+    var previewImage: UIImage {
+        switch self {
+        case .bread: return PixelTextureFactory.image(for: .foodBread)
+        case .cookedMutton, .cookedPork, .cookedBeef, .cookedChicken: return PixelTextureFactory.image(for: .foodCookedMeat)
+        case .rawMutton, .rawPork, .rawBeef, .rawChicken: return PixelTextureFactory.image(for: .foodRawMeat)
+        case .rawFish: return PixelTextureFactory.image(for: .foodRawFish)
+        case .cookedFish: return PixelTextureFactory.image(for: .foodCookedFish)
+        case .wheat: return PixelTextureFactory.image(for: .foodWheat)
+        case .seeds: return PixelTextureFactory.image(for: .foodSeeds)
+        case .carrot: return PixelTextureFactory.image(for: .foodCarrot)
+        }
+    }
     var isEdible: Bool { ![.rawMutton, .rawPork, .rawBeef, .rawChicken, .rawFish, .wheat, .seeds].contains(self) }
     var hungerRestore: Int {
         switch self {
@@ -612,8 +636,8 @@ enum BlockType: String, Codable, CaseIterable, Identifiable {
     }
 
     /// Per-face texture for merged chunk meshes: face 0 = side, 1 = top,
-    /// 2 = bottom. Grass/log tops and dirt bottoms now land on the right
-    /// faces instead of the side texture being stretched over every face.
+    /// 2 = bottom. Grass/log tops, crafting table, bookshelf, furnace,
+    /// piston and dirt bottoms land on their proper faces.
     func faceTexture(_ face: Int) -> UIImage {
         switch self {
         case .grass:
@@ -622,6 +646,14 @@ enum BlockType: String, Codable, CaseIterable, Identifiable {
             return PixelTextureFactory.image(for: face == 1 ? .snow : (face == 2 ? .dirt : .snowGrassSide))
         case .wood, .spruceLog, .birchLog:
             return PixelTextureFactory.image(for: face == 0 ? previewKind : .woodTop)
+        case .craftingTable:
+            return PixelTextureFactory.image(for: face == 1 ? .craftingTop : (face == 2 ? .planks : .bookshelfSide))
+        case .bookshelf:
+            return PixelTextureFactory.image(for: face == 0 ? .bookshelfSide : .planks)
+        case .furnace:
+            return PixelTextureFactory.image(for: face == 0 ? .furnaceSide : .cobblestone)
+        case .piston:
+            return PixelTextureFactory.image(for: face == 1 ? .piston : .cobblestone)
         default:
             return previewImage
         }
@@ -686,7 +718,7 @@ enum BlockType: String, Codable, CaseIterable, Identifiable {
         case .tnt: return PixelTextureFactory.image(for: .tnt)
         case .portal: return PixelTextureFactory.image(for: .portal)
         case .seaLantern: return PixelTextureFactory.image(for: .seaLantern)
-        case .prismarine: return PixelTextureFactory.image(for: .stone)
+        case .prismarine: return PixelTextureFactory.image(for: .prismarine)
         case .amethyst: return PixelTextureFactory.image(for: .amethyst)
         case .netherrack: return PixelTextureFactory.image(for: .netherrack)
         case .soulSand: return PixelTextureFactory.image(for: .soulSand)
@@ -851,8 +883,7 @@ enum BlockType: String, Codable, CaseIterable, Identifiable {
         case .seaLantern:
             let mat = makePixelMaterial(kind: .seaLantern); mat.emission.contents = UIColor(red: 0.65, green: 0.96, blue: 1.0, alpha: 0.65); box.materials = [mat, mat, mat, mat, mat, mat]
         case .prismarine:
-            let mat = makePixelMaterial(kind: .seaLantern)
-            mat.diffuse.contents = UIColor(red: 0.24, green: 0.66, blue: 0.61, alpha: 1.0)
+            let mat = makePixelMaterial(kind: .prismarine)
             box.materials = [mat, mat, mat, mat, mat, mat]
         case .amethyst:
             let mat = makePixelMaterial(kind: .amethyst); mat.emission.contents = UIColor(red: 0.64, green: 0.35, blue: 0.92, alpha: 0.35); box.materials = [mat, mat, mat, mat, mat, mat]
@@ -1014,6 +1045,59 @@ struct SavedVoxelEntry: Codable {
     let y: Int
     let z: Int
     let type: BlockType
+}
+
+enum HotbarItem: Hashable, Identifiable, Codable {
+    case block(BlockType)
+    case food(FoodKind)
+    case potion(PotionKind)
+
+    var id: String { storageToken }
+
+    var storageToken: String {
+        switch self {
+        case .block(let b): return b.rawValue
+        case .food(let f): return "food:\(f.rawValue)"
+        case .potion(let p): return "potion:\(p.rawValue)"
+        }
+    }
+
+    init?(storageToken: String) {
+        if storageToken.hasPrefix("food:") {
+            let raw = String(storageToken.dropFirst(5))
+            guard let f = FoodKind(rawValue: raw) else { return nil }
+            self = .food(f)
+        } else if storageToken.hasPrefix("potion:") {
+            let raw = String(storageToken.dropFirst(7))
+            guard let p = PotionKind(rawValue: raw) else { return nil }
+            self = .potion(p)
+        } else if let b = BlockType(rawValue: storageToken) {
+            self = .block(b)
+        } else {
+            return nil
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .block(let b): return b.rawValue
+        case .food(let f): return f.rawValue
+        case .potion(let p): return "\(p.rawValue) Potion"
+        }
+    }
+
+    var previewImage: UIImage {
+        switch self {
+        case .block(let b): return b.previewImage
+        case .food(let f): return f.previewImage
+        case .potion(let p): return p.previewImage
+        }
+    }
+
+    var blockValue: BlockType? {
+        if case .block(let b) = self { return b }
+        return nil
+    }
 }
 
 enum GameMode: String, CaseIterable {

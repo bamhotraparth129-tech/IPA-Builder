@@ -8,6 +8,7 @@ import MultipeerConnectivity
 
 final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDelegate {
     @Published var selectedBlock: BlockType = .grass
+    @Published var selectedHotbarItem: HotbarItem? = .block(.grass)
     weak var activeSceneView: SCNView?
     @Published var selectedCategory: BlockCategory = .all
     @Published var activeTool: InteractionTool = .place
@@ -37,8 +38,9 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     @Published var activeSlot: Int = 1 // World save slot
     @Published var gameMode: GameMode = .creative
     @Published var hotbarSelection: Int = 0
-    @Published var hotbarSlots: [BlockType] = [
-        .grass, .dirt, .stone, .wood, .planks, .cobblestone, .torch, .glass, .craftingTable
+    @Published var hotbarSlots: [HotbarItem?] = [
+        .block(.grass), .block(.dirt), .block(.stone), .block(.wood), .block(.planks),
+        .block(.cobblestone), .block(.torch), .block(.glass), .food(.bread)
     ]
     @Published var activeDimension: GameDimension = .overworld
     @Published var currentBiome: BiomeType = .plains
@@ -128,6 +130,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     private var blocks: [BlockCoord: BlockType] = [:]
     private var blockNodes: [BlockCoord: SCNNode] = [:]
     private var chunkMeshNodes: [ChunkCoord: SCNNode] = [:]
+    private var chunkMeshMaterials: [Int: SCNMaterial] = [:]
     private var loadedChunks: Set<ChunkCoord> = []
     // Chunk creation is queued so entering a world never generates the full view radius in one frame.
     private var pendingChunkQueue: [ChunkCoord] = []
@@ -287,6 +290,8 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         inventory.removeAll()
         if gameMode == .creative {
             for type in BlockType.allCases { inventory[type] = 64 }
+            for food in FoodKind.allCases { foodInventory[food] = max(foodInventory[food] ?? 0, 64) }
+            for potion in PotionKind.allCases { potionInventory[potion] = max(potionInventory[potion] ?? 0, 64) }
         } else {
             inventory[.grass] = 32
             inventory[.dirt] = 32
@@ -301,7 +306,8 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         guard gameMode != mode else { return }
         gameMode = mode
         seedStartingInventory()
-        selectedBlock = hotbarSlots[hotbarSelection]
+        selectedHotbarItem = hotbarSlots[hotbarSelection]
+        if let block = selectedHotbarItem?.blockValue { selectedBlock = block }
         saveWorld()
         statusMessage = mode == .creative
             ? "Creative mode: unlimited block placement"
@@ -332,8 +338,59 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     func selectHotbarSlot(_ index: Int) {
         guard hotbarSlots.indices.contains(index) else { return }
         hotbarSelection = index
-        selectedBlock = hotbarSlots[index]
+        selectedHotbarItem = hotbarSlots[index]
+        if let block = hotbarSlots[index]?.blockValue {
+            selectedBlock = block
+        }
         activeTool = .place
+        saveWorld()
+    }
+
+    func count(for item: HotbarItem) -> Int {
+        switch item {
+        case .block(let b): return count(for: b)
+        case .food(let f): return foodCount(for: f)
+        case .potion(let p): return potionCount(for: p)
+        }
+    }
+
+    func assignToHotbar(_ item: HotbarItem, slot: Int? = nil) {
+        let target = slot ?? hotbarSelection
+        guard hotbarSlots.indices.contains(target) else { return }
+        if gameMode == .creative {
+            switch item {
+            case .block(let b): if count(for: b) <= 0 { inventory[b] = 64 }
+            case .food(let f): if foodCount(for: f) <= 0 { foodInventory[f] = 64 }
+            case .potion(let p): if potionCount(for: p) <= 0 { potionInventory[p] = 64 }
+            }
+        }
+        if let existingIndex = hotbarSlots.firstIndex(of: item), existingIndex != target {
+            let displaced = hotbarSlots[target]
+            hotbarSlots[target] = item
+            hotbarSlots[existingIndex] = displaced
+        } else {
+            hotbarSlots[target] = item
+        }
+        hotbarSelection = target
+        selectedHotbarItem = item
+        if let block = item.blockValue { selectedBlock = block }
+        activeTool = .place
+        SoundEngine.shared.play(.pickup)
+        saveWorld()
+    }
+
+    func swapHotbarSlots(_ a: Int, _ b: Int) {
+        guard hotbarSlots.indices.contains(a), hotbarSlots.indices.contains(b), a != b else { return }
+        hotbarSlots.swapAt(a, b)
+        selectedHotbarItem = hotbarSlots[hotbarSelection]
+        if let block = selectedHotbarItem?.blockValue { selectedBlock = block }
+        saveWorld()
+    }
+
+    func clearHotbarSlot(_ index: Int) {
+        guard hotbarSlots.indices.contains(index) else { return }
+        hotbarSlots[index] = nil
+        if index == hotbarSelection { selectedHotbarItem = nil }
         saveWorld()
     }
 
@@ -886,8 +943,19 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     func drinkPotion(_ kind: PotionKind) {
-        guard potionCount(for: kind) > 0 else { return }
-        potionInventory[kind, default: 0] -= 1
+        if gameMode == .survival {
+            guard potionCount(for: kind) > 0 else {
+                statusMessage = "Out of \(kind.rawValue) Potion"
+                return
+            }
+            potionInventory[kind] = max(0, potionCount(for: kind) - 1)
+            if potionCount(for: kind) == 0 {
+                for i in hotbarSlots.indices where hotbarSlots[i] == .potion(kind) {
+                    hotbarSlots[i] = nil
+                }
+                selectedHotbarItem = hotbarSlots[hotbarSelection]
+            }
+        }
         switch kind {
         case .healing:
             health = min(20, health + 8)
@@ -980,7 +1048,8 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     func eatFood(_ kind: FoodKind) {
-        guard kind.isEdible, foodCount(for: kind) > 0 else { return }
+        guard kind.isEdible else { return }
+        if gameMode == .survival { guard foodCount(for: kind) > 0 else { return } }
         consumeFood(kind)
     }
 
@@ -1104,16 +1173,30 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func consumeFood(_ kind: FoodKind) {
-        guard kind.isEdible, foodCount(for: kind) > 0 else { return }
-        guard hunger < 20 || health < 20 else {
-            statusMessage = "Health & hunger are already full"
-            return
+        guard kind.isEdible else { return }
+        if gameMode == .survival {
+            guard foodCount(for: kind) > 0 else {
+                statusMessage = "Out of \(kind.rawValue)"
+                return
+            }
+            guard hunger < 20 || health < 20 else {
+                statusMessage = "Health & hunger are already full"
+                return
+            }
+            foodInventory[kind] = max(0, foodCount(for: kind) - 1)
+            if foodCount(for: kind) == 0 {
+                for i in hotbarSlots.indices where hotbarSlots[i] == .food(kind) {
+                    hotbarSlots[i] = nil
+                }
+                selectedHotbarItem = hotbarSlots[hotbarSelection]
+            }
         }
-        foodInventory[kind] = max(0, foodCount(for: kind) - 1)
         hunger = min(20, hunger + kind.hungerRestore)
         health = min(20, health + kind.healthRestore)
         SoundEngine.shared.play(.eat)
-        statusMessage = "Ate \(kind.rawValue) (×\(foodCount(for: kind)) left)"
+        statusMessage = gameMode == .creative
+            ? "Ate \(kind.rawValue)"
+            : "Ate \(kind.rawValue) (×\(foodCount(for: kind)) left)"
         saveWorld()
     }
 
@@ -1134,13 +1217,24 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         }
         if let food = recipe.foodOutput, recipe.foodCount > 0 {
             foodInventory[food] = foodCount(for: food) + recipe.foodCount
+            let item = HotbarItem.food(food)
+            if !hotbarSlots.contains(item) {
+                if let emptyIdx = hotbarSlots.firstIndex(where: { $0 == nil }) {
+                    hotbarSlots[emptyIdx] = item
+                }
+            }
+            saveWorld()
             SoundEngine.shared.play(.eat)
             statusMessage = "Cooked \(recipe.title)"
             return
         }
         inventory[recipe.output] = min(64, count(for: recipe.output) + recipe.outputCount)
         selectedBlock = recipe.output
-        hotbarSlots[hotbarSelection] = recipe.output
+        let craftedItem = HotbarItem.block(recipe.output)
+        if !hotbarSlots.contains(craftedItem) {
+            hotbarSlots[hotbarSelection] = craftedItem
+        }
+        selectedHotbarItem = hotbarSlots[hotbarSelection]
         saveWorld()
         activeTool = .place
         SoundEngine.shared.play(.place)
@@ -1148,6 +1242,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func setupSharedGeometries() {
+        PixelTextureFactory.preloadAll()
         for type in BlockType.allCases {
             sharedGeometries[type] = type.makeGeometry()
         }
@@ -1246,7 +1341,6 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         unlockedAchievements = []
         defeatedHostileCount = 0
         loadOrGenerateWorld()
-        respawnPlayer()
     }
 
     func selectDimension(_ dimension: GameDimension) {
@@ -1256,7 +1350,6 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         cloudsRootNode.isHidden = (dimension != .overworld)
         weatherRootNode.isHidden = (dimension != .overworld)
         loadOrGenerateWorld()
-        respawnPlayer()
         if dimension == .hell { unlockAchievement("netherbound") }
         if dimension == .endgame { unlockAchievement("the_end") }
         applySkyLighting(progress: nightProgress)
@@ -1408,6 +1501,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                 DispatchQueue.main.async {
                     self.chunkMeshesInFlight.remove(chunk)
                     if gen == self.streamGeneration || self.loadedChunks.contains(chunk) {
+                        self.chunkMeshInstalls.removeAll { $0.0 == chunk }
                         self.chunkMeshInstalls.append((chunk, mesh))
                     }
                     self.pumpDirtyChunkMeshes()
@@ -1420,7 +1514,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     private func processChunkMeshInstalls() {
         guard !chunkMeshInstalls.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if now - lastChunkInstallTime < 0.016 { return }
+        if now - lastChunkInstallTime < 0.014 { return }
         lastChunkInstallTime = now
         let (chunk, mesh) = chunkMeshInstalls.removeFirst()
         installChunkMesh(chunk, mesh)
@@ -1476,11 +1570,38 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                 sources.append(SCNGeometrySource(normals: normals))
             }
             let geometry = SCNGeometry(sources: sources, elements: [element])
-            let material = SCNMaterial()
-            material.diffuse.contents = type.faceTexture(face)
-            material.diffuse.magnificationFilter = .nearest
-            material.diffuse.minificationFilter = .nearest
-            material.isDoubleSided = false
+            let matKey = blockKey.intValue
+            let material: SCNMaterial
+            if let cached = chunkMeshMaterials[matKey] {
+                material = cached
+            } else {
+                let m = SCNMaterial()
+                m.diffuse.contents = type.faceTexture(face)
+                m.diffuse.magnificationFilter = .nearest
+                m.diffuse.minificationFilter = .nearest
+                m.diffuse.mipFilter = .nearest
+                m.diffuse.wrapS = .clamp
+                m.diffuse.wrapT = .clamp
+                m.roughness.contents = 0.9
+                m.metalness.contents = 0.0
+                m.isDoubleSided = false
+                switch type {
+                case .redstoneOre:
+                    m.emission.contents = UIColor(red: 0.9, green: 0.12, blue: 0.12, alpha: 0.35)
+                case .seaLantern:
+                    m.emission.contents = UIColor(red: 0.65, green: 0.96, blue: 1.0, alpha: 0.65)
+                case .amethyst:
+                    m.emission.contents = UIColor(red: 0.64, green: 0.35, blue: 0.92, alpha: 0.35)
+                case .glowstone:
+                    m.emission.contents = UIColor(red: 1.0, green: 0.78, blue: 0.35, alpha: 0.55)
+                case .magma:
+                    m.emission.contents = UIColor(red: 0.95, green: 0.32, blue: 0.06, alpha: 0.65)
+                default:
+                    break
+                }
+                chunkMeshMaterials[matKey] = m
+                material = m
+            }
             geometry.materials = [material]
             let node = SCNNode(geometry: geometry)
             // Name merged-mesh nodes like individual block nodes so tap /
@@ -1635,11 +1756,12 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                     })
                 }
                 if let rawMode = snap.gameMode, let mode = GameMode(rawValue: rawMode) { gameMode = mode }
-                if let savedSlots = snap.hotbarSlots {
-                    let restored = savedSlots.compactMap { BlockType(rawValue: $0) }
-                    if restored.count == 9 { hotbarSlots = restored }
+                if let savedSlots = snap.hotbarSlots, savedSlots.count == 9 {
+                    hotbarSlots = savedSlots.map { $0.isEmpty ? nil : HotbarItem(storageToken: $0) }
                 }
                 if let savedSelection = snap.hotbarSelection, (0..<9).contains(savedSelection) { hotbarSelection = savedSelection }
+                selectedHotbarItem = hotbarSlots[hotbarSelection]
+                if let block = selectedHotbarItem?.blockValue { selectedBlock = block }
                 equipmentInventory = snap.equipmentInventory ?? [:]
                 boatCount = max(0, snap.boatCount ?? 0)
                 savedBoatState = snap.deployedBoat
@@ -1717,16 +1839,60 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         UserDefaults.standard.set(loadedSeed, forKey: seedKey(forSlot: activeSlot))
 
         // Seed the C++ world with the saved delta so mechanics, meshing and
-        // the scheduler all see exactly the player's world. Generation and
-        // meshing then stream in off the main thread (no world-open freeze).
+        // the scheduler all see exactly the player's world. Synchronously
+        // generate ONLY the spawn chunk so spawn height & structures at spawn
+        // are known before respawnPlayer() runs; remaining chunks stream async.
         let seedEdits: [[String: Any]] = blocks.map { coord, type in
             ["x": coord.x, "y": coord.y, "z": coord.z, "t": type.rawValue]
         }
-        engine.resetWorld(forDimension: dimensionIndex(activeDimension), seed: loadedSeed, seedWorldEdits: seedEdits)
-        isWorldLoading = false
+        let dimIdx = dimensionIndex(activeDimension)
+        engine.resetWorld(forDimension: dimIdx, seed: loadedSeed, seedWorldEdits: seedEdits)
+
+        let spawnTargetX = customSpawnCoord?.x ?? 0
+        let spawnTargetZ = customSpawnCoord?.z ?? 6
+        let spawnChunk = chunkCoord(forWorldX: spawnTargetX, z: spawnTargetZ)
+        let spawnEdits = engine.generatedEdits(forChunkX: spawnChunk.cx, z: spawnChunk.cz, dimension: dimIdx)
+        engine.applyGeneratedEdits(spawnEdits)
+        for e in spawnEdits {
+            let coord = BlockCoord(x: (e["x"] as? NSNumber)?.intValue ?? 0,
+                                   y: (e["y"] as? NSNumber)?.intValue ?? 0,
+                                   z: (e["z"] as? NSNumber)?.intValue ?? 0)
+            let name = e["t"] as? String ?? ""
+            if name.isEmpty { applyMirroredEdit(coord, nil) }
+            else if let type = BlockType(rawValue: name) { applyMirroredEdit(coord, type) }
+        }
+        for e in engine.drainGeneratedCropStages() {
+            let coord = BlockCoord(x: (e["x"] as? NSNumber)?.intValue ?? 0,
+                                   y: (e["y"] as? NSNumber)?.intValue ?? 0,
+                                   z: (e["z"] as? NSNumber)?.intValue ?? 0)
+            cropStages[coord] = (e["stage"] as? NSNumber)?.intValue ?? 0
+        }
+        for e in engine.drainPendingChestLoot() {
+            let x = (e["x"] as? NSNumber)?.intValue ?? 0
+            let y = (e["y"] as? NSNumber)?.intValue ?? 0
+            let z = (e["z"] as? NSNumber)?.intValue ?? 0
+            let key = "\(x),\(y),\(z)"
+            if chestStorage[key] == nil, let items = e["items"] as? [String: NSNumber] {
+                chestStorage[key] = items.mapValues { $0.intValue }
+            }
+        }
+        for s in engine.drainPendingMobSpawns() {
+            let kindName = s["kind"] as? String ?? ""
+            if kindName == MobKind.guardian.rawValue, (s["elder"] as? NSNumber)?.boolValue == true {
+                let pos = SIMD3<Float>((s["x"] as? NSNumber)?.floatValue ?? 0,
+                                       (s["y"] as? NSNumber)?.floatValue ?? 0,
+                                       (s["z"] as? NSNumber)?.floatValue ?? 0)
+                spawnElderGuardian(at: pos)
+            }
+        }
+        loadedChunks.insert(spawnChunk)
+        dirtyChunkMeshes.insert(spawnChunk)
+
         respawnPlayer()
         retargetChunkStreaming()
+        pumpDirtyChunkMeshes()
         pumpChunkStreaming()
+        isWorldLoading = false
         applyRestoredBlockVisualStates()
         if let savedBoatState, activeDimension == .overworld {
             let restoredBoat = makeBoatNode()
@@ -1745,7 +1911,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self else { return }
             if UserDefaults.standard.object(forKey: "minerva.mobSpawning") as? Bool != false {
-                self.spawnMobsNearPlayer(aroundX: 0, z: 0)
+                self.spawnMobsNearPlayer(aroundX: Int(floor(self.playerPos.x)), z: Int(floor(self.playerPos.z)))
             }
             if let savedVillagers {
                 for mob in self.mobs where mob.kind == .villager { mob.node.removeFromParentNode() }
@@ -1798,7 +1964,13 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         unlockedAchievements = []
         defeatedHostileCount = 0
         health = 20; hunger = 20; oxygen = 10; stamina = 100
-        selectedBlock = hotbarSlots[hotbarSelection]
+        hotbarSlots = [
+            .block(.grass), .block(.dirt), .block(.stone), .block(.wood), .block(.planks),
+            .block(.cobblestone), .block(.torch), .block(.glass), .food(.bread)
+        ]
+        hotbarSelection = 0
+        selectedHotbarItem = hotbarSlots[hotbarSelection]
+        if let block = selectedHotbarItem?.blockValue { selectedBlock = block }
     }
 
     /// Deletes this slot's saves in EVERY dimension and generates a brand
@@ -2091,6 +2263,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                 }
                 self.loadedChunks.insert(chunk)
                 if self.streamDesired.contains(chunk) {
+                    self.chunkMeshInstalls.removeAll { $0.0 == chunk }
                     self.chunkMeshInstalls.append((chunk, mesh))
                     // Neighbours may need seam faces now this chunk exists.
                     for dc in [ChunkCoord(cx: chunk.cx - 1, cz: chunk.cz), ChunkCoord(cx: chunk.cx + 1, cz: chunk.cz),
@@ -4437,7 +4610,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             inventory: Dictionary(uniqueKeysWithValues: inventory.map { ($0.key.rawValue, $0.value) }),
             foodInventory: Dictionary(uniqueKeysWithValues: foodInventory.map { ($0.key.rawValue, $0.value) }),
             gameMode: gameMode.rawValue,
-            hotbarSlots: hotbarSlots.map { $0.rawValue },
+            hotbarSlots: hotbarSlots.map { $0?.storageToken ?? "" },
             hotbarSelection: hotbarSelection,
             equippedGear: equippedGear.rawValue,
             gearDurability: gearDurability,
@@ -4492,9 +4665,15 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     func respawnPlayer() {
-        let spawn = customSpawnCoord ?? BlockCoord(x: 0, y: highestSolidY(atX: 0, z: 6) + 1, z: 6)
-        let groundY = highestSolidY(atX: spawn.x, z: spawn.z)
-        playerPos = SIMD3<Float>(Float(spawn.x) + 0.5, Float(groundY) + 2.65, Float(spawn.z) + 0.5)
+        let hasCustom = customSpawnCoord != nil
+        let tx = customSpawnCoord?.x ?? 0
+        let ty = customSpawnCoord?.y ?? 4
+        let tz = customSpawnCoord?.z ?? 6
+        let safe = engine.safeSpawn(fromX: tx, y: ty, z: tz, hasCustom: hasCustom)
+        let sx = safe["x"]?.intValue ?? tx
+        let sy = safe["y"]?.intValue ?? highestSolidY(atX: tx, z: tz)
+        let sz = safe["z"]?.intValue ?? tz
+        playerPos = SIMD3<Float>(Float(sx) + 0.5, Float(sy) + 2.65, Float(sz) + 0.5)
         verticalVelocity = 0
         fallStartY = nil
         health = 20
@@ -4606,7 +4785,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-        if gameplaySuspended { lastFrameTime = time; return }
+        if gameplaySuspended || isWorldLoading { lastFrameTime = time; return }
         let dt: Float
         if let prev = lastFrameTime { dt = min(0.05, max(0.001, Float(time - prev))) } else { dt = 0.016 }
         lastFrameTime = time
@@ -4811,9 +4990,10 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         if let toggledCycleNight { pendingNightCycle = toggledCycleNight }
         if nextWeatherCycle && activeDimension == .overworld { pendingWeatherCycle = true }
 
-        // SceneKit camera movement stays smooth at render frequency. SwiftUI-facing
-        // state and chunk maintenance are deliberately capped at 10 updates/second.
+        // SceneKit camera movement stays smooth at render frequency. Install at most
+        // one chunk mesh per frame so nearby terrain streams in smoothly.
         updateCameraTransform()
+        processChunkMeshInstalls()
         guard time - lastMainThreadUpdateTime >= 0.10 else { return }
         lastMainThreadUpdateTime = time
 
@@ -4874,7 +5054,6 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             // Hunger drain is applied by the C++ survival tick (drainHunger).
             if landedFallDamage > 0 { self.applyDamage(landedFallDamage, reason: "Fall damage") }
             if let hazard = hazardHit { self.applyDamage(2, reason: hazard) }
-            self.processChunkMeshInstalls()
             self.flushPendingSave()
             self.syncPlayerHUD()
         }
@@ -5261,132 +5440,137 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             }
         }
 
-        guard let hit = hits.first(where: { $0.node !== highlightNode && $0.node.name?.hasPrefix("block_") == true }) else {
-            highlightNode.isHidden = true
-            if selectedTool == .fishingRod { statusMessage = "Aim at a water block to fish" }
-            return
-        }
-
-        // Merged chunk-mesh vertices are world-space and the hit node's
-        // position is the origin, so derive the cell from the hit point
-        // (nudged inside the face) instead of node.position.
-        let inward = SCNVector3(hit.worldCoordinates.x - hit.worldNormal.x * 0.01,
-                                hit.worldCoordinates.y - hit.worldNormal.y * 0.01,
-                                hit.worldCoordinates.z - hit.worldNormal.z * 0.01)
-        let targetCoord = BlockCoord.from(worldPosition: inward)
-        highlightNode.position = targetCoord.scnVector
-        highlightNode.isHidden = false
-
+        let hit = hits.first(where: { $0.node !== highlightNode && $0.node.name?.hasPrefix("block_") == true })
         let haptic = UIImpactFeedbackGenerator(style: .light)
 
-        if let hitType = blocks[targetCoord] {
-            if hitType == .water && selectedTool == .fishingRod {
-                castFishingRod(at: targetCoord)
-                return
-            }
-            if hitType == .portal { selectDimension(activeDimension.nextDimension); return }
-            if hitType == .obsidian && tryIgniteObsidianFrame(around: targetCoord) { return }
-            if hitType == .crop {
-                let stage = cropStages[targetCoord] ?? 0
-                if stage >= 3 {
-                    cropStages[targetCoord] = 0
-                    blockNodes[targetCoord]?.scale = SCNVector3(1.0, 0.45, 1.0)
-                    let yieldCount = stage >= 3 ? 3 : 1
-                    foodInventory[.wheat, default: 0] += yieldCount
-                    foodInventory[.seeds, default: 0] += Int.random(in: 1...2)
-                    saveWorld()
-                    SoundEngine.shared.play(.pickup)
-                    statusMessage = "Harvested Wheat (+\(yieldCount) Wheat and Seeds)"
-                } else {
-                    statusMessage = "Crop growing (stage \(stage)/3)"
+        var hitCoordAndNormal: (BlockCoord, SCNVector3)? = nil
+        if let hit {
+            // Merged chunk-mesh vertices are world-space and the hit node's
+            // position is the origin, so derive the cell from the hit point
+            // (nudged inside the face) instead of node.position.
+            let inward = SCNVector3(hit.worldCoordinates.x - hit.worldNormal.x * 0.01,
+                                    hit.worldCoordinates.y - hit.worldNormal.y * 0.01,
+                                    hit.worldCoordinates.z - hit.worldNormal.z * 0.01)
+            let targetCoord = BlockCoord.from(worldPosition: inward)
+            highlightNode.position = targetCoord.scnVector
+            highlightNode.isHidden = false
+            hitCoordAndNormal = (targetCoord, hit.worldNormal)
+
+            if let hitType = blocks[targetCoord] {
+                if hitType == .water && selectedTool == .fishingRod {
+                    castFishingRod(at: targetCoord)
+                    return
                 }
-                return
-            }
-            if hitType == .button {
-                activeButtons[targetCoord] = ProcessInfo.processInfo.systemUptime + 1.5
-                recalculateRedstoneCircuits(around: targetCoord)
-                statusMessage = "Button pressed — signal active"
-                saveWorld()
-                return
-            }
-            if hitType == .lever {
-                if activeLevers.contains(targetCoord) {
-                    activeLevers.remove(targetCoord)
-                    blockNodes[targetCoord]?.eulerAngles.z = 0
-                    recalculateRedstoneCircuits(around: targetCoord)
-                    statusMessage = "Lever OFF — depowered circuit"
-                } else {
-                    activeLevers.insert(targetCoord)
-                    blockNodes[targetCoord]?.eulerAngles.z = .pi / 4
-                    SoundEngine.shared.play(.piston)
-                    recalculateRedstoneCircuits(around: targetCoord)
-                    statusMessage = "Lever ON — powered redstone & pistons"
-                }
-                saveWorld()
-                return
-            }
-            if hitType == .bed && activeTool == .place {
-                customSpawnCoord = targetCoord
-                if isNightMode {
-                    let unsafeHostiles = mobs.contains { mob in
-                        let hostile = [.zombie, .skeleton, .creeper, .spider, .blaze, .enderman, .slime].contains(mob.kind)
-                        guard hostile else { return false }
-                        let dx = mob.position.x - Float(targetCoord.x)
-                        let dz = mob.position.z - Float(targetCoord.z)
-                        return dx * dx + dz * dz < 64
-                    }
-                    guard !unsafeHostiles else {
-                        statusMessage = "You cannot sleep while hostile mobs are nearby"
+                if hitType == .portal { selectDimension(activeDimension.nextDimension); return }
+                if hitType == .obsidian && activeTool == .place && selectedHotbarItem?.blockValue != nil && tryIgniteObsidianFrame(around: targetCoord) { return }
+                if hitType == .crop {
+                    let stage = cropStages[targetCoord] ?? 0
+                    if stage >= 3 {
+                        cropStages[targetCoord] = 0
+                        blockNodes[targetCoord]?.scale = SCNVector3(1.0, 0.45, 1.0)
+                        let yieldCount = stage >= 3 ? 3 : 1
+                        foodInventory[.wheat, default: 0] += yieldCount
+                        foodInventory[.seeds, default: 0] += Int.random(in: 1...2)
                         saveWorld()
-                        return
+                        SoundEngine.shared.play(.pickup)
+                        statusMessage = "Harvested Wheat (+\(yieldCount) Wheat and Seeds)"
+                    } else {
+                        statusMessage = "Crop growing (stage \(stage)/3)"
                     }
-                    isNightMode = false
-                    dayClockTimer = 0
-                    health = min(20, health + 4)
-                    hunger = min(20, hunger + 2)
-                    oxygen = 10
-                    stamina = 100
-                    statusMessage = "Slept until morning · spawn saved · rested"
-                } else {
-                    statusMessage = "Respawn point saved at Bed"
+                    return
                 }
-                saveWorld()
-                SoundEngine.shared.play(.place)
-                return
-            }
-            if hitType == .furnace && activeTool == .place {
-                showCraftSheet = true
-                statusMessage = "Opened Furnace & Crafting"
-                return
-            }
-            if hitType == .chest {
-                openChest(at: targetCoord)
-                SoundEngine.shared.play(.place)
-                return
-            }
-            if hitType == .door && activeTool == .place {
-                if openDoors.contains(targetCoord) {
-                    openDoors.remove(targetCoord)
-                    redstoneToggledDoors.remove(targetCoord)
-                    blockNodes[targetCoord]?.eulerAngles.y = 0
-                    statusMessage = "Closed Door"
-                } else {
-                    openDoors.insert(targetCoord)
-                    blockNodes[targetCoord]?.eulerAngles.y = .pi / 2
-                    statusMessage = "Opened Door"
+                if hitType == .button {
+                    activeButtons[targetCoord] = ProcessInfo.processInfo.systemUptime + 1.5
+                    recalculateRedstoneCircuits(around: targetCoord)
+                    statusMessage = "Button pressed — signal active"
+                    saveWorld()
+                    return
                 }
-                saveWorld()
-                haptic.impactOccurred()
-                return
+                if hitType == .lever {
+                    if activeLevers.contains(targetCoord) {
+                        activeLevers.remove(targetCoord)
+                        blockNodes[targetCoord]?.eulerAngles.z = 0
+                        recalculateRedstoneCircuits(around: targetCoord)
+                        statusMessage = "Lever OFF — depowered circuit"
+                    } else {
+                        activeLevers.insert(targetCoord)
+                        blockNodes[targetCoord]?.eulerAngles.z = .pi / 4
+                        SoundEngine.shared.play(.piston)
+                        recalculateRedstoneCircuits(around: targetCoord)
+                        statusMessage = "Lever ON — powered redstone & pistons"
+                    }
+                    saveWorld()
+                    return
+                }
+                if hitType == .bed && activeTool == .place {
+                    customSpawnCoord = targetCoord
+                    if isNightMode {
+                        let unsafeHostiles = mobs.contains { mob in
+                            let hostile = [.zombie, .skeleton, .creeper, .spider, .blaze, .enderman, .slime].contains(mob.kind)
+                            guard hostile else { return false }
+                            let dx = mob.position.x - Float(targetCoord.x)
+                            let dz = mob.position.z - Float(targetCoord.z)
+                            return dx * dx + dz * dz < 64
+                        }
+                        guard !unsafeHostiles else {
+                            statusMessage = "You cannot sleep while hostile mobs are nearby"
+                            saveWorld()
+                            return
+                        }
+                        isNightMode = false
+                        dayClockTimer = 0
+                        health = min(20, health + 4)
+                        hunger = min(20, hunger + 2)
+                        oxygen = 10
+                        stamina = 100
+                        statusMessage = "Slept until morning · spawn saved · rested"
+                    } else {
+                        statusMessage = "Respawn point saved at Bed"
+                    }
+                    saveWorld()
+                    SoundEngine.shared.play(.place)
+                    return
+                }
+                if (hitType == .furnace || hitType == .craftingTable) && activeTool == .place {
+                    showCraftSheet = true
+                    statusMessage = hitType == .furnace ? "Opened Furnace & Crafting" : "Opened Crafting Table"
+                    return
+                }
+                if hitType == .chest {
+                    openChest(at: targetCoord)
+                    SoundEngine.shared.play(.place)
+                    return
+                }
+                if hitType == .door && activeTool == .place {
+                    if openDoors.contains(targetCoord) {
+                        openDoors.remove(targetCoord)
+                        redstoneToggledDoors.remove(targetCoord)
+                        blockNodes[targetCoord]?.eulerAngles.y = 0
+                        statusMessage = "Closed Door"
+                    } else {
+                        openDoors.insert(targetCoord)
+                        blockNodes[targetCoord]?.eulerAngles.y = .pi / 2
+                        statusMessage = "Opened Door"
+                    }
+                    saveWorld()
+                    haptic.impactOccurred()
+                    return
+                }
+                if hitType == .tnt && activeTool == .place {
+                    detonateTNT(at: targetCoord)
+                    return
+                }
             }
-            if hitType == .tnt && activeTool == .place {
-                detonateTNT(at: targetCoord)
-                return
-            }
+        } else {
+            highlightNode.isHidden = true
         }
 
         switch activeTool {
         case .breakBlock:
+            guard let (targetCoord, _) = hitCoordAndNormal else {
+                if selectedTool == .fishingRod { statusMessage = "Aim at a water block to fish" }
+                return
+            }
             if targetCoord.y > 0, let removedType = blocks[targetCoord] {
                 if removedType == .bedrock || !removedType.miningHardness.isFinite {
                     statusMessage = "This block cannot be mined"
@@ -5457,42 +5641,101 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             }
 
         case .place:
-            let stock = count(for: selectedBlock)
-            if gameMode == .survival && stock <= 0 {
-                statusMessage = "Out of \(selectedBlock.rawValue) — craft or mine more"
-                return
-            }
-
-            let normal = hit.worldNormal
-            let placeCoord = BlockCoord(
-                x: targetCoord.x + Int(round(normal.x)),
-                y: targetCoord.y + Int(round(normal.y)),
-                z: targetCoord.z + Int(round(normal.z))
-            )
-
-            let playerFeetCoord = BlockCoord(x: Int(floor(playerPos.x)), y: Int(floor(playerPos.y - 1.5)), z: Int(floor(playerPos.z)))
-            let playerHeadCoord = BlockCoord(x: Int(floor(playerPos.x)), y: Int(floor(playerPos.y - 0.3)), z: Int(floor(playerPos.z)))
-
-            if !selectedBlock.isPassable && (placeCoord == playerFeetCoord || placeCoord == playerHeadCoord) {
-                statusMessage = "Step back slightly to place block there"
-                return
-            }
-
-            if blocks[placeCoord] == nil {
-                setBlockInternal(coord: placeCoord, type: selectedBlock, markModified: true)
-                if selectedBlock == .crop { cropStages[placeCoord] = 0 }
-                if gameMode == .survival {
-                    inventory[selectedBlock] = max(0, stock - 1)
+            let heldItem = hotbarSlots[hotbarSelection]
+            switch heldItem {
+            case .food(let food):
+                if food == .seeds, let (targetCoord, _) = hitCoordAndNormal,
+                   let hitType = blocks[targetCoord], (hitType == .grass || hitType == .dirt) {
+                    let above = BlockCoord(x: targetCoord.x, y: targetCoord.y + 1, z: targetCoord.z)
+                    if blocks[above] == nil {
+                        if gameMode == .survival {
+                            guard foodCount(for: .seeds) > 0 else { statusMessage = "Out of Seeds"; return }
+                            foodInventory[.seeds] = max(0, foodCount(for: .seeds) - 1)
+                            if foodCount(for: .seeds) == 0 {
+                                for i in hotbarSlots.indices where hotbarSlots[i] == .food(.seeds) { hotbarSlots[i] = nil }
+                                selectedHotbarItem = hotbarSlots[hotbarSelection]
+                            }
+                        }
+                        setBlockInternal(coord: above, type: .crop, markModified: true)
+                        cropStages[above] = 0
+                        saveWorld()
+                        broadcastBlockEdit(coord: above, type: .crop)
+                        SoundEngine.shared.play(.place)
+                        haptic.impactOccurred()
+                        statusMessage = "Planted Seeds"
+                        return
+                    }
                 }
-                placedOrMinedCount += 1
-                saveWorld()
-                broadcastBlockEdit(coord: placeCoord, type: selectedBlock)
-                SoundEngine.shared.play(.place)
-                haptic.impactOccurred()
-                statusMessage = "Placed \(selectedBlock.rawValue)"
+                if food.isEdible {
+                    eatFood(food)
+                } else {
+                    statusMessage = food.cookingResult != nil
+                        ? "Cook \(food.rawValue) in Crafting / Furnace first"
+                        : "Use \(food.rawValue) to craft Bread or feed animals"
+                }
+                return
 
-                if [.redstoneDust, .repeater, .redstoneLamp, .pressurePlate, .button, .lever, .piston, .door].contains(selectedBlock) {
-                    recalculateRedstoneCircuits(around: placeCoord)
+            case .potion(let potion):
+                drinkPotion(potion)
+                return
+
+            case .none:
+                if selectedTool == .fishingRod && hitCoordAndNormal == nil {
+                    statusMessage = "Aim at a water block to fish"
+                } else {
+                    statusMessage = "Select a block or item from the hotbar"
+                }
+                return
+
+            case .block(let blockToPlace):
+                selectedBlock = blockToPlace
+                guard let (targetCoord, normal) = hitCoordAndNormal else {
+                    if selectedTool == .fishingRod { statusMessage = "Aim at a water block to fish" }
+                    return
+                }
+                let stock = count(for: blockToPlace)
+                if gameMode == .survival && stock <= 0 {
+                    statusMessage = "Out of \(blockToPlace.rawValue) — craft or mine more"
+                    return
+                }
+
+                let placeCoord = BlockCoord(
+                    x: targetCoord.x + Int(round(normal.x)),
+                    y: targetCoord.y + Int(round(normal.y)),
+                    z: targetCoord.z + Int(round(normal.z))
+                )
+
+                let playerFeetCoord = BlockCoord(x: Int(floor(playerPos.x)), y: Int(floor(playerPos.y - 1.5)), z: Int(floor(playerPos.z)))
+                let playerHeadCoord = BlockCoord(x: Int(floor(playerPos.x)), y: Int(floor(playerPos.y - 0.3)), z: Int(floor(playerPos.z)))
+
+                if !blockToPlace.isPassable && (placeCoord == playerFeetCoord || placeCoord == playerHeadCoord) {
+                    statusMessage = "Step back slightly to place block there"
+                    return
+                }
+
+                if blocks[placeCoord] == nil {
+                    setBlockInternal(coord: placeCoord, type: blockToPlace, markModified: true)
+                    if blockToPlace == .crop { cropStages[placeCoord] = 0 }
+                    if gameMode == .survival {
+                        let remaining = max(0, stock - 1)
+                        inventory[blockToPlace] = remaining
+                        if remaining == 0 {
+                            for i in hotbarSlots.indices where hotbarSlots[i] == .block(blockToPlace) {
+                                hotbarSlots[i] = nil
+                            }
+                            selectedHotbarItem = hotbarSlots[hotbarSelection]
+                        }
+                    }
+                    placedOrMinedCount += 1
+                    saveWorld()
+                    broadcastBlockEdit(coord: placeCoord, type: blockToPlace)
+                    SoundEngine.shared.play(.place)
+                    haptic.impactOccurred()
+                    statusMessage = "Placed \(blockToPlace.rawValue)"
+
+                    if [.redstoneDust, .repeater, .redstoneLamp, .pressurePlate, .button, .lever, .piston, .door].contains(blockToPlace) {
+                        recalculateRedstoneCircuits(around: placeCoord)
+                    }
                 }
             }
         }

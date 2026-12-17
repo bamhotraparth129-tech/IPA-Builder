@@ -164,150 +164,366 @@ struct BrewingSheetView: View {
     }
 }
 
+enum InventoryTab: String, CaseIterable, Identifiable {
+    case all = "All"
+    case nature = "Nature"
+    case stoneOre = "Stone & Ore"
+    case woodBuild = "Build"
+    case lightSpecial = "Redstone & Realms"
+    case foodPotions = "Food & Potions"
+    case gear = "Gear & XP"
+
+    var id: String { rawValue }
+}
+
+private struct InventoryGridItem: Identifiable {
+    let item: HotbarItem
+    let count: Int
+    var id: String { item.storageToken }
+}
+
 struct InventorySheetView: View {
     @ObservedObject var world: VoxelWorldController
     @Environment(\.dismiss) private var dismiss
+    @State private var selectedTab: InventoryTab = .all
+    @State private var searchText: String = ""
 
-    private var sortedBlocks: [BlockType] {
-        BlockType.allCases.filter { world.count(for: $0) > 0 }.sorted { $0.rawValue < $1.rawValue }
+    private let columns = Array(repeating: GridItem(.flexible(minimum: 48, maximum: 62), spacing: 6), count: 6)
+
+    private var availableTabs: [InventoryTab] {
+        if world.gameMode == .creative {
+            return InventoryTab.allCases
+        }
+        return [.all, .foodPotions, .gear]
+    }
+
+    private var gridItems: [InventoryGridItem] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var out: [InventoryGridItem] = []
+
+        if selectedTab != .foodPotions && selectedTab != .gear {
+            let blocks: [BlockType]
+            if world.gameMode == .creative {
+                switch selectedTab {
+                case .all: blocks = BlockType.allCases
+                case .nature: blocks = BlockType.allCases.filter { $0.category == .nature }
+                case .stoneOre: blocks = BlockType.allCases.filter { $0.category == .stoneOre }
+                case .woodBuild: blocks = BlockType.allCases.filter { $0.category == .woodBuild }
+                case .lightSpecial: blocks = BlockType.allCases.filter { $0.category == .lightSpecial }
+                case .foodPotions, .gear: blocks = []
+                }
+            } else {
+                blocks = BlockType.allCases.filter { world.count(for: $0) > 0 }
+            }
+            for b in blocks {
+                let item = HotbarItem.block(b)
+                if query.isEmpty || item.displayName.lowercased().contains(query) {
+                    out.append(InventoryGridItem(item: item, count: world.count(for: b)))
+                }
+            }
+        }
+
+        if selectedTab == .all || selectedTab == .foodPotions {
+            for f in FoodKind.allCases {
+                let c = world.foodCount(for: f)
+                if world.gameMode == .creative || c > 0 {
+                    let item = HotbarItem.food(f)
+                    if query.isEmpty || item.displayName.lowercased().contains(query) {
+                        out.append(InventoryGridItem(item: item, count: world.gameMode == .creative ? 64 : c))
+                    }
+                }
+            }
+            for p in PotionKind.allCases {
+                let c = world.potionCount(for: p)
+                if world.gameMode == .creative || c > 0 {
+                    let item = HotbarItem.potion(p)
+                    if query.isEmpty || item.displayName.lowercased().contains(query) {
+                        out.append(InventoryGridItem(item: item, count: world.gameMode == .creative ? 64 : c))
+                    }
+                }
+            }
+        }
+        return out
     }
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("Experience") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Level \(world.experienceLevel)").font(.headline)
-                            Spacer()
-                            Text("\(world.experiencePoints) XP").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        ProgressView(value: world.experienceProgress)
-                        Text("Collect glowing XP orbs from ore and defeated mobs.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Button { world.showEnchantingSheet = true } label: {
-                        Label("Open Enchanting Table", systemImage: "sparkles")
-                    }
-                }
-
-                Section("Game inventory • \(world.gameMode.rawValue)") {
-                    if sortedBlocks.isEmpty {
-                        Text("No blocks in your inventory yet.").foregroundStyle(.secondary)
-                    } else {
-                        ForEach(sortedBlocks) { block in
-                            HStack(spacing: 10) {
-                                Image(uiImage: block.previewImage)
-                                    .interpolation(.none).resizable().frame(width: 30, height: 30)
-                                Text(block.rawValue)
-                                Spacer()
-                                Text("×\(world.count(for: block))")
-                                    .font(.system(.body, design: .monospaced).bold())
+            VStack(spacing: 0) {
+                // Minecraft-style category tab strip
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(availableTabs) { tab in
+                            Button {
+                                selectedTab = tab
+                            } label: {
+                                Text(tab.rawValue)
+                                    .font(.caption.weight(.heavy))
+                                    .foregroundStyle(selectedTab == tab ? Color.black : Color.white)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        selectedTab == tab ? Color(red: 0.78, green: 0.78, blue: 0.78) : Color(white: 0.24),
+                                        in: RoundedRectangle(cornerRadius: 5)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 5)
+                                            .stroke(selectedTab == tab ? Color.white : Color.black.opacity(0.6), lineWidth: 1.5)
+                                    )
                             }
+                            .buttonStyle(.plain)
                         }
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                 }
+                .background(Color(white: 0.18))
 
-                Section("Food") {
-                    ForEach(FoodKind.allCases) { food in
-                        HStack {
-                            Text(food.rawValue)
-                            Spacer()
-                            Text("×\(world.foodCount(for: food))")
-                                .font(.system(.body, design: .monospaced).bold())
-                        }
-                    }
-                }
-
-                Section("Potions & active effects") {
-                    ForEach(PotionKind.allCases) { potion in
-                        HStack(spacing: 10) {
-                            Image(systemName: potion.symbol).foregroundStyle(.purple).frame(width: 24)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(potion.rawValue)
-                                if let remaining = world.activePotionEffects[potion], remaining > 0 {
-                                    Text("Active · \(Int(remaining))s remaining").font(.caption).foregroundStyle(.green)
+                if selectedTab == .gear {
+                    gearAndAchievementsList
+                } else {
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(Color(white: 0.3))
+                            TextField("Search blocks, food, potions...", text: $searchText)
+                                .textFieldStyle(.plain)
+                                .foregroundStyle(.black)
+                            if !searchText.isEmpty {
+                                Button { searchText = "" } label: {
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.gray)
                                 }
                             }
-                            Spacer()
-                            Text("×\(world.potionCount(for: potion))").font(.system(.body, design: .monospaced).bold())
-                            Button("Drink") { world.drinkPotion(potion) }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(world.potionCount(for: potion) == 0)
                         }
-                    }
-                    LabeledContent("Shield", value: world.isShieldRaised ? "Raised" : "Lowered")
-                }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color(white: 0.88), in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(white: 0.35), lineWidth: 1.5))
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
 
-                Section("Achievements · \(world.unlockedAchievements.count)/\(AchievementInfo.all.count)") {
-                    ForEach(AchievementInfo.all) { achievement in
-                        HStack(spacing: 10) {
-                            Image(systemName: achievement.symbol)
-                                .foregroundStyle(world.unlockedAchievements.contains(achievement.id) ? .yellow : .secondary)
-                                .frame(width: 24)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(achievement.title).font(.subheadline.bold())
-                                Text(achievement.detail).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: world.unlockedAchievements.contains(achievement.id) ? "checkmark.seal.fill" : "lock.fill")
-                                .foregroundStyle(world.unlockedAchievements.contains(achievement.id) ? .green : .secondary)
-                        }
-                    }
-                }
-
-                Section("Crafted equipment in bag") {
-                    let owned = EquipmentCraftCatalog.all.filter { world.equipmentCount(for: $0) > 0 }
-                    if owned.isEmpty {
-                        Text("No spare equipment. Craft tools or armour below.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(owned) { recipe in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(recipe.title).font(.subheadline.bold())
-                                    Text("Stack: \(world.equipmentCount(for: recipe))")
-                                        .font(.caption).foregroundStyle(.secondary)
+                        ScrollView {
+                            if gridItems.isEmpty {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "cube.transparent")
+                                        .font(.title)
+                                        .foregroundStyle(Color(white: 0.35))
+                                    Text(world.gameMode == .survival ? "No items in this category yet. Mine blocks or craft items!" : "No matching items.")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(Color(white: 0.3))
+                                        .multilineTextAlignment(.center)
                                 }
-                                Spacer()
-                                Button("Equip") { world.equipCraftedEquipment(recipe) }
-                                    .buttonStyle(.borderedProminent)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 40)
+                            } else {
+                                LazyVGrid(columns: columns, spacing: 6) {
+                                    ForEach(gridItems) { entry in
+                                        let isEquipped = world.hotbarSlots[world.hotbarSelection] == entry.item
+                                        Button {
+                                            world.assignToHotbar(entry.item, slot: world.hotbarSelection)
+                                        } label: {
+                                            MinecraftSlotTile(
+                                                item: entry.item,
+                                                quantity: entry.count,
+                                                showQuantity: world.gameMode == .survival,
+                                                isSelected: isEquipped
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.bottom, 10)
                             }
                         }
                     }
+                    .background(Color(red: 0.77, green: 0.77, blue: 0.77))
                 }
 
-                Section("Craft tools & armour") {
-                    ForEach(EquipmentCraftCatalog.all) { recipe in
-                        HStack(alignment: .center, spacing: 8) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(recipe.title).font(.subheadline.bold())
-                                Text(recipe.ingredients.map { "\($0.0.rawValue) ×\($0.1) (have \(world.count(for: $0.0)))" }.joined(separator: ", "))
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Text("Owned: \(world.equipmentCount(for: recipe))")
-                                    .font(.caption2).foregroundStyle(.secondary)
+                // Pinned 9-slot Minecraft Hotbar at the bottom of Inventory
+                VStack(spacing: 5) {
+                    HStack {
+                        Text(world.hotbarSlots[world.hotbarSelection]?.displayName ?? "Empty Slot \(world.hotbarSelection + 1)")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        Text("Tap slot below, then tap an item above")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.72))
+                        if world.hotbarSlots[world.hotbarSelection] != nil {
+                            Button("Clear") {
+                                world.clearHotbarSlot(world.hotbarSelection)
                             }
-                            Spacer(minLength: 4)
-                            Button("Craft") { world.craftEquipment(recipe) }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(!world.canCraftEquipment(recipe))
+                            .font(.caption2.bold())
+                            .foregroundStyle(.yellow)
                         }
-                        .padding(.vertical, 2)
                     }
-                }
+                    .padding(.horizontal, 12)
 
-                Section("Currently equipped") {
-                    LabeledContent("Tool", value: "\(world.toolTier.rawValue) \(world.selectedTool.rawValue) · \(world.toolDurability)/\(world.toolTier.maxDurability)")
-                    LabeledContent("Helmet", value: "\(world.helmetTier.rawValue) · \(world.helmetDurability)")
-                    LabeledContent("Chestplate", value: "\(world.chestplateTier.rawValue) · \(world.chestplateDurability)")
-                    LabeledContent("Leggings", value: "\(world.leggingsTier.rawValue) · \(world.leggingsDurability)")
-                    LabeledContent("Boots", value: "\(world.bootsTier.rawValue) · \(world.bootsDurability)")
-                    LabeledContent("Armour protection", value: "\(world.effectiveArmorReduction)")
+                    HStack(spacing: 4) {
+                        ForEach(0..<9, id: \.self) { index in
+                            let item = world.hotbarSlots[index]
+                            Button {
+                                world.selectHotbarSlot(index)
+                            } label: {
+                                MinecraftSlotTile(
+                                    item: item,
+                                    quantity: item.map { world.count(for: $0) } ?? 0,
+                                    showQuantity: world.gameMode == .survival && item != nil,
+                                    isSelected: world.hotbarSelection == index
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                }
+                .padding(.vertical, 9)
+                .background(Color(white: 0.18))
+            }
+            .navigationTitle("Inventory • \(world.gameMode.rawValue)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
                 }
             }
-            .navigationTitle("Inventory")
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
+    }
+
+    private var gearAndAchievementsList: some View {
+        List {
+            Section("Experience") {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Level \(world.experienceLevel)").font(.headline)
+                        Spacer()
+                        Text("\(world.experiencePoints) XP").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: world.experienceProgress)
+                    Text("Collect glowing XP orbs from ore and defeated mobs.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button { world.showEnchantingSheet = true } label: {
+                    Label("Open Enchanting Table", systemImage: "sparkles")
+                }
+            }
+
+            Section("Active potion effects") {
+                if world.activePotionEffects.isEmpty {
+                    Text("Select a potion in your hotbar and press PLACE to drink it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(PotionKind.allCases) { potion in
+                        if let remaining = world.activePotionEffects[potion], remaining > 0 {
+                            Label("\(potion.rawValue) · \(Int(remaining))s remaining", systemImage: potion.symbol)
+                                .foregroundStyle(.green)
+                        }
+                    }
+                }
+                LabeledContent("Shield", value: world.isShieldRaised ? "Raised" : "Lowered")
+            }
+
+            Section("Currently equipped") {
+                LabeledContent("Tool", value: "\(world.toolTier.rawValue) \(world.selectedTool.rawValue) · \(world.toolDurability)/\(world.toolTier.maxDurability)")
+                LabeledContent("Helmet", value: "\(world.helmetTier.rawValue) · \(world.helmetDurability)")
+                LabeledContent("Chestplate", value: "\(world.chestplateTier.rawValue) · \(world.chestplateDurability)")
+                LabeledContent("Leggings", value: "\(world.leggingsTier.rawValue) · \(world.leggingsDurability)")
+                LabeledContent("Boots", value: "\(world.bootsTier.rawValue) · \(world.bootsDurability)")
+                LabeledContent("Armour protection", value: "\(world.effectiveArmorReduction)")
+            }
+
+            Section("Crafted equipment in bag") {
+                let owned = EquipmentCraftCatalog.all.filter { world.equipmentCount(for: $0) > 0 }
+                if owned.isEmpty {
+                    Text("No spare equipment. Craft tools or armour below.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(owned) { recipe in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(recipe.title).font(.subheadline.bold())
+                                Text("Stack: \(world.equipmentCount(for: recipe))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Equip") { world.equipCraftedEquipment(recipe) }
+                                .buttonStyle(.borderedProminent)
+                        }
+                    }
+                }
+            }
+
+            Section("Craft tools & armour") {
+                ForEach(EquipmentCraftCatalog.all) { recipe in
+                    HStack(alignment: .center, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(recipe.title).font(.subheadline.bold())
+                            Text(recipe.ingredients.map { "\($0.0.rawValue) ×\($0.1) (have \(world.count(for: $0.0)))" }.joined(separator: ", "))
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text("Owned: \(world.equipmentCount(for: recipe))")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        Button("Craft") { world.craftEquipment(recipe) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!world.canCraftEquipment(recipe))
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            Section("Achievements · \(world.unlockedAchievements.count)/\(AchievementInfo.all.count)") {
+                ForEach(AchievementInfo.all) { achievement in
+                    HStack(spacing: 10) {
+                        Image(systemName: achievement.symbol)
+                            .foregroundStyle(world.unlockedAchievements.contains(achievement.id) ? .yellow : .secondary)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(achievement.title).font(.subheadline.bold())
+                            Text(achievement.detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: world.unlockedAchievements.contains(achievement.id) ? "checkmark.seal.fill" : "lock.fill")
+                            .foregroundStyle(world.unlockedAchievements.contains(achievement.id) ? .green : .secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct MinecraftSlotTile: View {
+    let item: HotbarItem?
+    let quantity: Int
+    let showQuantity: Bool
+    let isSelected: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Color(red: 0.545, green: 0.545, blue: 0.545)
+            if let item {
+                Image(uiImage: item.previewImage)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity((showQuantity && quantity <= 0) ? 0.35 : 1.0)
+            }
+            if showQuantity && item != nil && quantity > 0 {
+                Text("\(quantity)")
+                    .font(.system(size: 10, weight: .black, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 1, x: 1, y: 1)
+                    .padding(.trailing, 3)
+                    .padding(.bottom, 2)
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .overlay(
+            Rectangle()
+                .stroke(isSelected ? Color.white : Color.black.opacity(0.45), lineWidth: isSelected ? 2.5 : 1)
+        )
     }
 }
 
@@ -389,22 +605,29 @@ struct CraftingSheetView: View {
 
                 Section("Food Pouch & Farming") {
                     ForEach(FoodKind.allCases) { food in
-                        HStack {
+                        HStack(spacing: 10) {
+                            Image(uiImage: food.previewImage)
+                                .interpolation(.none)
+                                .resizable()
+                                .frame(width: 28, height: 28)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(food.rawValue) ×\(world.foodCount(for: food))")
                                     .font(.subheadline.bold())
-                                Text(food.isEdible ? "Restores +\(food.hungerRestore) Food, +\(food.healthRestore) HP" : (food.cookingResult == nil ? "Farming and breeding ingredient" : "Raw food • cook with CoalOre"))
+                                Text(food.isEdible ? "Restores +\(food.hungerRestore) Food, +\(food.healthRestore) HP · Use PLACE on hotbar to eat" : (food.cookingResult == nil ? "Farming and breeding ingredient" : "Raw food • cook with CoalOre"))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if food.isEdible {
-                                Button("Eat") { world.eatFood(food) }
-                                    .buttonStyle(.bordered)
-                                    .disabled(world.foodCount(for: food) <= 0)
-                            } else if food.cookingResult != nil {
+                            if let _ = food.cookingResult {
                                 Button("Cook") { world.cookFood(food) }
                                     .buttonStyle(.bordered)
                                     .disabled(world.foodCount(for: food) <= 0 || world.count(for: .coalOre) <= 0)
+                            } else if food.isEdible {
+                                Button("To Hotbar") {
+                                    world.assignToHotbar(.food(food))
+                                    dismiss()
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(world.gameMode == .survival && world.foodCount(for: food) <= 0)
                             }
                         }
                     }

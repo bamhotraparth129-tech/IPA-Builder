@@ -372,9 +372,10 @@ struct MinervaHowToPlayView: View {
                     Label("Use the on-screen directional controls to move.", systemImage: "arrow.up.left.and.arrow.down.right")
                     Label("Use JUMP to jump and the camera control to change perspective.", systemImage: "arrow.up.circle")
                 }
-                Section("Building") {
-                    Label("Choose a block from the inventory strip or hotbar.", systemImage: "square.grid.3x3.fill")
-                    Label("Aim at a surface, then tap PLACE to build.", systemImage: "plus.square.fill")
+                Section("Building & Items") {
+                    Label("Tap ... on the hotbar (or the bag icon) to open the Minecraft-style Inventory.", systemImage: "square.grid.3x3.fill")
+                    Label("Tap any hotbar slot to select a block, food, or potion.", systemImage: "hand.tap.fill")
+                    Label("Tap PLACE to place blocks, interact with chests/doors/beds, or eat food & drink potions.", systemImage: "plus.square.fill")
                     Label("Aim at a block, then tap BREAK to mine it.", systemImage: "hammer.fill")
                 }
                 Section("Survival & World") {
@@ -397,7 +398,6 @@ struct VoxelGameView: View {
     @State private var isShowingMainMenu = true
     @State private var isShowingSettings = false
     @State private var isShowingHowToPlay = false
-    @State private var isShowingBlockPicker = false
 
     var body: some View {
         Group {
@@ -611,10 +611,17 @@ struct VoxelGameView: View {
                 }
                 .frame(maxWidth: .infinity)
 
-                // Minecraft-style survival HUD: hearts and hunger directly above the centered 9-slot hotbar.
+                // Minecraft-style survival HUD: hearts, XP level and hunger directly above the centered 9-slot hotbar + "..." inventory button.
                 VStack(spacing: 4) {
+                    if let held = world.selectedHotbarItem {
+                        Text(held.displayName)
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.9), radius: 1, x: 1, y: 1)
+                    }
+
                     if world.gameMode == .survival {
-                        MinecraftHealthHungerBar(health: world.health, hunger: world.hunger)
+                        MinecraftHealthHungerBar(health: world.health, hunger: world.hunger, level: world.experienceLevel)
                             .frame(maxWidth: 430)
                     } else {
                         Text("\(world.experienceLevel)  •  CREATIVE")
@@ -624,72 +631,40 @@ struct VoxelGameView: View {
 
                     HStack(spacing: 2) {
                         ForEach(0..<9, id: \.self) { index in
+                            let slotItem = world.hotbarSlots[index]
                             HotbarSlotButton(
-                                block: world.hotbarSlots[index],
-                                quantity: world.count(for: world.hotbarSlots[index]),
+                                item: slotItem,
+                                quantity: slotItem.map { world.count(for: $0) } ?? 0,
+                                showQuantity: world.gameMode == .survival && slotItem != nil,
                                 isSelected: world.hotbarSelection == index,
                                 onSelect: { world.selectHotbarSlot(index) }
                             )
-                            .frame(width: 46, height: 48)
+                            .frame(width: 42, height: 42)
                         }
-                    }
-                    .padding(4)
-                    .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(0.55), lineWidth: 1))
 
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) { isShowingBlockPicker.toggle() }
-                    } label: {
-                        Label(isShowingBlockPicker ? "CLOSE BLOCKS" : "BLOCKS", systemImage: isShowingBlockPicker ? "chevron.down" : "square.grid.3x3.fill")
-                            .font(.system(size: 10, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 5)
-                            .background(Color.black.opacity(0.65), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    if isShowingBlockPicker {
-                        VStack(spacing: 5) {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 5) {
-                                    ForEach(BlockCategory.allCases) { category in
-                                        CategoryFilterButton(
-                                            category: category,
-                                            isSelected: world.selectedCategory == category
-                                        ) { world.selectedCategory = category }
-                                    }
-                                }
-                                .padding(.horizontal, 3)
-                            }
-
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(world.visibleBlocks) { block in
-                                        BlockPaletteButton(
-                                            block: block,
-                                            quantity: world.count(for: block),
-                                            isSelected: world.selectedBlock == block
-                                        ) {
-                                            world.selectedBlock = block
-                                            world.hotbarSlots[world.hotbarSelection] = block
-                                            world.activeTool = .place
-                                            withAnimation(.easeInOut(duration: 0.18)) { isShowingBlockPicker = false }
-                                        }
-                                    }
-                                }
-                                .padding(.horizontal, 3)
-                            }
-                            .frame(height: 58)
+                        Button {
+                            world.showInventorySheet = true
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 15, weight: .black))
+                                .foregroundStyle(.white)
+                                .frame(width: 42, height: 42)
+                                .background(Color(red: 0.28, green: 0.28, blue: 0.28), in: RoundedRectangle(cornerRadius: 2))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .stroke(Color.black.opacity(0.8), lineWidth: 1)
+                                )
                         }
-                        .padding(7)
-                        .frame(maxWidth: 560)
-                        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10))
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open Inventory")
                     }
+                    .padding(3)
+                    .background(Color.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 4))
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.white.opacity(0.55), lineWidth: 1))
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 8)
-                .padding(.bottom, 5)
+                .padding(.bottom, 6)
             }
             }
         }
@@ -753,6 +728,7 @@ struct VoxelGameView: View {
 private struct MinecraftHealthHungerBar: View {
     let health: Int
     let hunger: Int
+    let level: Int
 
     var body: some View {
         HStack(alignment: .center) {
@@ -760,17 +736,24 @@ private struct MinecraftHealthHungerBar: View {
                 ForEach(0..<10, id: \.self) { index in
                     let value = health - index * 2
                     Image(systemName: value >= 2 ? "heart.fill" : (value == 1 ? "heart.lefthalf.fill" : "heart"))
-                        .font(.system(size: 15, weight: .black))
+                        .font(.system(size: 14, weight: .black))
                         .foregroundStyle(value > 0 ? Color.red : Color.white.opacity(0.55))
                         .shadow(color: .black.opacity(0.85), radius: 1, x: 1, y: 1)
                 }
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
+            if level > 0 {
+                Text("\(level)")
+                    .font(.system(size: 12, weight: .black, design: .monospaced))
+                    .foregroundStyle(Color(red: 0.48, green: 0.98, blue: 0.30))
+                    .shadow(color: .black, radius: 1, x: 1, y: 1)
+            }
+            Spacer(minLength: 4)
             HStack(spacing: 1) {
                 ForEach(0..<10, id: \.self) { index in
                     let value = hunger - index * 2
                     Text("🍗")
-                        .font(.system(size: 14))
+                        .font(.system(size: 13))
                         .opacity(value >= 2 ? 1 : (value == 1 ? 0.55 : 0.22))
                         .shadow(color: .black.opacity(0.85), radius: 1, x: 1, y: 1)
                 }
@@ -780,84 +763,45 @@ private struct MinecraftHealthHungerBar: View {
         .padding(.vertical, 2)
         .background(Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 4))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Health \(health) of 20. Hunger \(hunger) of 20.")
+        .accessibilityLabel("Health \(health) of 20. Hunger \(hunger) of 20. Level \(level).")
     }
 }
 
 private struct HotbarSlotButton: View {
-    let block: BlockType
+    let item: HotbarItem?
     let quantity: Int
+    let showQuantity: Bool
     let isSelected: Bool
     let onSelect: () -> Void
 
     var body: some View {
         Button(action: onSelect) {
-            VStack(spacing: 2) {
-                Image(uiImage: block.previewImage)
-                    .interpolation(.none)
-                    .resizable()
-                    .frame(width: 27, height: 27)
-                Text(String(quantity))
-                    .font(.system(size: 8, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Color.white)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(2)
-            .background(
-                isSelected
-                    ? Color(red: 0.58, green: 0.58, blue: 0.58)
-                    : Color(red: 0.28, green: 0.28, blue: 0.28),
-                in: RoundedRectangle(cornerRadius: 2)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 2)
-                    .stroke(isSelected ? Color.white : Color.black.opacity(0.8), lineWidth: isSelected ? 2 : 1)
-            )
-            .shadow(color: .black.opacity(0.35), radius: 1, x: 1, y: 1)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct BlockPaletteButton: View {
-    let block: BlockType
-    let quantity: Int
-    let isSelected: Bool
-    let onSelect: () -> Void
-
-    var body: some View {
-        Button(action: onSelect) {
-            VStack(spacing: 3) {
-                ZStack(alignment: .bottomTrailing) {
-                    Image(uiImage: block.previewImage)
+            ZStack(alignment: .bottomTrailing) {
+                isSelected ? Color(red: 0.58, green: 0.58, blue: 0.58) : Color(red: 0.28, green: 0.28, blue: 0.28)
+                if let item {
+                    Image(uiImage: item.previewImage)
                         .interpolation(.none)
                         .resizable()
-                        .frame(width: 28, height: 28)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5)
-                                .stroke(Color.black.opacity(0.35), lineWidth: 1)
-                        )
-                    Text(String(quantity))
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 3)
-                        .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 3))
+                        .scaledToFit()
+                        .padding(5)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity((showQuantity && quantity <= 0) ? 0.35 : 1.0)
                 }
-                Text(block.rawValue)
-                    .font(.caption2.bold())
-                    .foregroundStyle(Color.white)
-                    .lineLimit(1)
+                if showQuantity && item != nil && quantity > 0 {
+                    Text(String(quantity))
+                        .font(.system(size: 9, weight: .black, design: .monospaced))
+                        .foregroundStyle(Color.white)
+                        .shadow(color: .black, radius: 1, x: 1, y: 1)
+                        .padding(.trailing, 2)
+                        .padding(.bottom, 1)
+                }
             }
-            .padding(6)
-            .background(
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(isSelected ? Color.white.opacity(0.32) : Color.black.opacity(0.45))
-            )
+            .clipShape(RoundedRectangle(cornerRadius: 2))
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(isSelected ? Color.yellow : Color.white.opacity(0.2), lineWidth: isSelected ? 2 : 1)
+                RoundedRectangle(cornerRadius: 2)
+                    .stroke(isSelected ? Color.white : Color.black.opacity(0.8), lineWidth: isSelected ? 2.5 : 1)
             )
+            .shadow(color: .black.opacity(0.35), radius: 1, x: 1, y: 1)
         }
         .buttonStyle(.plain)
     }
@@ -890,27 +834,6 @@ struct MoveHoldButton: View {
 }
 
 
-
-private struct CategoryFilterButton: View {
-    let category: BlockCategory
-    let isSelected: Bool
-    let onSelect: () -> Void
-
-    var body: some View {
-        Button(action: onSelect) {
-            Text(category.rawValue)
-                .font(.caption2.bold())
-                .foregroundStyle(isSelected ? Color.black : Color.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    isSelected ? Color.yellow : Color.black.opacity(0.5),
-                    in: Capsule()
-                )
-        }
-        .buttonStyle(.plain)
-    }
-}
 
 private struct PotionEffectBadge: View {
     let title: String
