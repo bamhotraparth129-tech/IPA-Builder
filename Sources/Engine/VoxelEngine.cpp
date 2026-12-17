@@ -445,6 +445,70 @@ int Engine::highestSolidY(int x, int z) const {
     return 1;
 }
 
+Coord Engine::safeSpawnCoord(int targetX, int targetY, int targetZ, bool hasCustom) const {
+    auto isClearHeadroom = [&](int x, int floorY, int z) {
+        const BlockId floorB = blockAt(x, floorY, z);
+        if (floorB == BlockId::Air || isPassable(floorB) || floorB == BlockId::Magma) return false;
+        const BlockId feetB = blockAt(x, floorY + 1, z);
+        const BlockId headB = blockAt(x, floorY + 2, z);
+        const bool feetOk = feetB == BlockId::Air || (isPassable(feetB) && feetB != BlockId::Water && feetB != BlockId::Portal);
+        const bool headOk = headB == BlockId::Air || (isPassable(headB) && headB != BlockId::Water && headB != BlockId::Portal);
+        return feetOk && headOk;
+    };
+
+    if (hasCustom) {
+        // Bed spawn: prefer standing on/next to the bed with 2 blocks of headroom (never on the roof).
+        if (isClearHeadroom(targetX, targetY, targetZ)) {
+            return Coord{targetX, targetY, targetZ};
+        }
+        const int dx[5] = {0, 1, -1, 0, 0};
+        const int dz[5] = {0, 0, 0, 1, -1};
+        for (int i = 0; i < 5; ++i) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                const int cx = targetX + dx[i], cy = targetY + dy, cz = targetZ + dz[i];
+                if (cy >= 0 && isClearHeadroom(cx, cy, cz)) return Coord{cx, cy, cz};
+            }
+        }
+        for (int y = 20; y >= 0; --y) {
+            if (isClearHeadroom(targetX, y, targetZ)) return Coord{targetX, y, targetZ};
+        }
+        return Coord{targetX, highestSolidY(targetX, targetZ), targetZ};
+    }
+
+    // Default spawn: find nearest dry non-leaf surface column with 2-block headroom.
+    std::vector<std::pair<int, int>> offsets;
+    offsets.reserve(33 * 33);
+    for (int dx = -16; dx <= 16; ++dx)
+        for (int dz = -16; dz <= 16; ++dz)
+            if (dx * dx + dz * dz <= 16 * 16) offsets.push_back({dx, dz});
+    std::sort(offsets.begin(), offsets.end(), [](const auto& a, const auto& b) {
+        const int da = a.first * a.first + a.second * a.second;
+        const int db = b.first * b.first + b.second * b.second;
+        return da != db ? da < db : (a.first != b.first ? a.first < b.first : a.second < b.second);
+    });
+
+    for (const auto& off : offsets) {
+        const int cx = targetX + off.first, cz = targetZ + off.second;
+        const int topY = highestSolidY(cx, cz);
+        const BlockId topB = blockAt(cx, topY, cz);
+        if (topB != BlockId::Leaves && isClearHeadroom(cx, topY, cz)) {
+            return Coord{cx, topY, cz};
+        }
+    }
+    for (const auto& off : offsets) {
+        const int cx = targetX + off.first, cz = targetZ + off.second;
+        for (int y = 18; y >= 0; --y) {
+            if (isClearHeadroom(cx, y, cz)) return Coord{cx, y, cz};
+        }
+    }
+    // Pure ocean fallback: spawn at water surface instead of the ocean floor.
+    int surfaceY = highestSolidY(targetX, targetZ);
+    for (int y = 20; y >= 0; --y) {
+        if (blockAt(targetX, y, targetZ) != BlockId::Air) { surfaceY = y; break; }
+    }
+    return Coord{targetX, surfaceY, targetZ};
+}
+
 // ---------------------------------------------------------------------------
 // Chunk generation. Builds into a local map, then emits edits. Runs on a
 // worker thread: it only reads blocks_/modified_ (bridge holds the mutex
@@ -868,7 +932,8 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
                 }
             }
             const int hash = std::abs(wrapMul(x + seedOffX_, 374761393) ^ wrapMul(z + seedOffZ_, 668265263) ^ wrapMul(seedSalt_, -2048144777));
-            if (std::abs(x) > 2 || std::abs(z) > 4) {
+            const bool nearOrigin = (std::abs(x) <= 2 && std::abs(z) <= 4) || (std::abs(x) <= 2 && z >= 4 && z <= 8);
+            if (!nearOrigin) {
                 switch (biome) {
                     case Biome::Forest:
                         if (height >= 3 && hash % 14 == 0) placeTree(g, x, height + 1, z, hash % 3 == 0 ? BlockId::BirchLog : BlockId::Wood);
@@ -998,16 +1063,15 @@ std::vector<Edit> Engine::generateTestChunkEdits(int cx, int cz) const {
 // ---------------------------------------------------------------------------
 ChunkMesh Engine::buildChunkMesh(int cx, int cz) const {
     static const int kDirs[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
-    // Same corner order + UV assignment as the previous Swift mesher.
-    // Corner order matches the original Swift mesher exactly so face
-    // textures keep the same orientation as before the C++ port.
+    // Outward CCW winding with upright UVs (Top-Left, Bottom-Left, Bottom-Right, Top-Right),
+    // matching SceneKit's SCNBox texture orientation (v=0 at top of UIImage, v=1 at bottom).
     static const float kCorners[6][4][3] = {
-        {{1,0,1},{1,0,0},{1,1,0},{1,1,1}},
-        {{0,0,0},{0,0,1},{0,1,1},{0,1,0}},
-        {{0,1,1},{1,1,1},{1,1,0},{0,1,0}},
-        {{0,0,0},{1,0,0},{1,0,1},{0,0,1}},
-        {{0,0,1},{0,1,1},{1,1,1},{1,0,1}},
-        {{1,0,0},{1,1,0},{0,1,0},{0,0,0}}
+        {{1,1,1},{1,0,1},{1,0,0},{1,1,0}},  // +X
+        {{0,1,0},{0,0,0},{0,0,1},{0,1,1}},  // -X
+        {{0,1,0},{0,1,1},{1,1,1},{1,1,0}},  // +Y
+        {{0,0,1},{0,0,0},{1,0,0},{1,0,1}},  // -Y
+        {{0,1,1},{0,0,1},{1,0,1},{1,1,1}},  // +Z
+        {{1,1,0},{1,0,0},{0,0,0},{0,1,0}}   // -Z
     };
     static const float kUVs[4][2] = {{0,0},{0,1},{1,1},{1,0}};
 
@@ -1036,7 +1100,7 @@ ChunkMesh Engine::buildChunkMesh(int cx, int cz) const {
                 if (!isChunkMeshBlock(id, y)) continue;
                 for (int f = 0; f < 6; ++f) {
                     const BlockId nb = blockAt(x + kDirs[f][0], y + kDirs[f][1], z + kDirs[f][2]);
-                    if (nb != BlockId::Air && !isTranslucent(nb)) continue;
+                    if (nb != BlockId::Air && !isTranslucent(nb) && nb != BlockId::Door && nb != BlockId::Bed) continue;
                     const int faceKind = f == 2 ? 1 : (f == 3 ? 2 : 0);  // +Y top, -Y bottom
                     MeshGroup& grp = groupFor(id, faceKind);
                     const uint32_t base = static_cast<uint32_t>(grp.positions.size() / 3);
@@ -1115,8 +1179,20 @@ PlayerStepOutput Engine::stepPlayer(const PlayerStepInput& in,
     if (in.jumpVelocity > 0 && vy == 0) vy = in.jumpVelocity;
 
     const float radius = 0.28f;
-    const int feetY = static_cast<int>(std::floor(py - 1.55f));
-    const int headY = static_cast<int>(std::floor(py - 0.2f));
+    int feetY = static_cast<int>(std::floor(py - 1.55f));
+    int headY = static_cast<int>(std::floor(py - 0.2f));
+    if (collidesHorizontal(*this, px, pz, radius, feetY, headY, openDoors)) {
+        for (int dy = 1; dy <= 12; ++dy) {
+            if (!collidesHorizontal(*this, px, pz, radius, feetY + dy, headY + dy, openDoors)) {
+                py = static_cast<float>(feetY + dy) + 1.65f;
+                vy = std::max(0.0f, vy);
+                hasFall = false;
+                feetY = static_cast<int>(std::floor(py - 1.55f));
+                headY = static_cast<int>(std::floor(py - 0.2f));
+                break;
+            }
+        }
+    }
 
     const float nextX = px + dirX * moveSpeed * in.dt;
     const float nextZ = pz + dirZ * moveSpeed * in.dt;

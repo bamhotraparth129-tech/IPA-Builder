@@ -211,6 +211,11 @@ NSString* EventTypeName(MobEvent::Type t) {
     std::lock_guard<std::mutex> lock(_mutex);
     return _engine.highestSolidY(static_cast<int>(x), static_cast<int>(z));
 }
+- (NSDictionary<NSString *, NSNumber *> *)safeSpawnFromX:(NSInteger)x y:(NSInteger)y z:(NSInteger)z hasCustom:(BOOL)hasCustom {
+    std::lock_guard<std::mutex> lock(_mutex);
+    const Coord c = _engine.safeSpawnCoord(static_cast<int>(x), static_cast<int>(y), static_cast<int>(z), hasCustom);
+    return @{@"x": NumI(c.x), @"y": NumI(c.y), @"z": NumI(c.z)};
+}
 
 - (double)miningPowerForBlockName:(NSString *)name tool:(NSInteger)tool tier:(NSInteger)tier
                       toolDurability:(NSInteger)toolDurability efficiency:(NSInteger)efficiency

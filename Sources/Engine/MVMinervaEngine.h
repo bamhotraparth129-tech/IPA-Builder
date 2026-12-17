@@ -49,6 +49,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSInteger)blockIdForName:(NSString *)name NS_SWIFT_NAME(blockId(forName:));
 - (NSString *)nameForBlockId:(NSInteger)blockId NS_SWIFT_NAME(name(forBlockId:));
 - (NSInteger)highestSolidYAtX:(NSInteger)x z:(NSInteger)z NS_SWIFT_NAME(highestSolidY(atX:z:));
+- (NSDictionary<NSString *, NSNumber *> *)safeSpawnFromX:(NSInteger)x y:(NSInteger)y z:(NSInteger)z hasCustom:(BOOL)hasCustom NS_SWIFT_NAME(safeSpawn(fromX:y:z:hasCustom:));
 
 /// Mining power (Swift's old miningPower formula, now in C++).
 - (double)miningPowerForBlockName:(NSString *)name tool:(NSInteger)tool tier:(NSInteger)tier

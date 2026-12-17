@@ -334,6 +334,7 @@ public:
     void applyEdits(const std::vector<Edit>& edits, bool playerModified);
     void seedSavedEdits(const std::vector<Edit>& edits);  // loaded save blocks
     int highestSolidY(int x, int z) const;
+    Coord safeSpawnCoord(int targetX, int targetY, int targetZ, bool hasCustom) const;
     std::vector<Edit> modifiedEdits() const;          // player delta for saving
 
     // --- generation & meshing (safe on worker threads) ---------------------
