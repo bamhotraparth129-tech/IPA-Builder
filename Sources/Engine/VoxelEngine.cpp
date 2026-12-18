@@ -1411,17 +1411,22 @@ std::vector<Edit> Engine::stepFlowingWater(int budget) {
             setBlock(below.x, below.y, below.z, BlockId::Water, false);
             continue;
         }
-        for (auto& d : kDirs) {
+        // Rotate the preferred direction by cell coordinates so water does not
+        // always bias toward +X. A neighbouring water block may support a
+        // horizontal continuation, allowing streams to spread and then cascade.
+        const int rotation = (std::abs(c.x * 31 + c.z * 17) & 3);
+        for (int offset = 0; offset < 4; ++offset) {
+            const int* d = kDirs[(rotation + offset) & 3];
             const Coord side{c.x + d[0], c.y, c.z + d[1]};
             const Coord support{side.x, side.y - 1, side.z};
             const BlockId sup = blockAt(support.x, support.y, support.z);
+            const bool supported = sup != BlockId::Air;
             if (storedBlockAt(side.x, side.y, side.z) == BlockId::Air &&
-                blockAt(side.x, side.y, side.z) == BlockId::Air &&
-                sup != BlockId::Air && sup != BlockId::Water) {
+                blockAt(side.x, side.y, side.z) == BlockId::Air && supported) {
                 ++used;
                 out.push_back(Edit{side.x, side.y, side.z, BlockId::Water});
                 setBlock(side.x, side.y, side.z, BlockId::Water, false);
-                break;
+                break; // bounded to one horizontal cell per active source per tick
             }
         }
     }
