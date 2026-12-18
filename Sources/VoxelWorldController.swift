@@ -163,6 +163,13 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     // the interactive main-thread path while preserving save order.
     private let saveQueue = DispatchQueue(label: "Minerva.WorldSave", qos: .utility)
 
+    // SceneKit invokes renderer(_:updateAtTime:) on its private rendering queue.
+    // Published/ObservableObject mutations from that queue can deadlock with SwiftUI
+    // when the main thread publishes an interaction result (e.g. PLACE/BREAK).
+    // Coalesce callbacks and run the entire game-state/HUD tick on the main queue.
+    private let renderUpdateGateLock = NSLock()
+    private var renderUpdateScheduled = false
+
     // MARK: - C++ mechanics core + non-freezing streaming
     // Game mechanics live in Sources/Engine/VoxelEngine.cpp behind
     // MVMinervaEngine. Swift keeps SceneKit/SwiftUI glue only (see
@@ -4786,6 +4793,26 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
+        // Never mutate @Published state from SceneKit's rendering queue. Combine's
+        // ObservableObjectPublisher sends synchronously; publishing here while the
+        // main thread publishes statusMessage can create a main<->renderingQueue
+        // lock cycle. Only one main-thread update may be pending, so a busy UI cannot
+        // accumulate an unbounded queue of stale frame callbacks.
+        if !Thread.isMainThread {
+            renderUpdateGateLock.lock()
+            let shouldSchedule = !renderUpdateScheduled
+            if shouldSchedule { renderUpdateScheduled = true }
+            renderUpdateGateLock.unlock()
+            guard shouldSchedule else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.renderUpdateGateLock.lock()
+                self.renderUpdateScheduled = false
+                self.renderUpdateGateLock.unlock()
+                self.renderer(renderer, updateAtTime: time)
+            }
+            return
+        }
         if gameplaySuspended || isWorldLoading { lastFrameTime = time; return }
         let dt: Float
         if let prev = lastFrameTime { dt = min(0.05, max(0.001, Float(time - prev))) } else { dt = 0.016 }
