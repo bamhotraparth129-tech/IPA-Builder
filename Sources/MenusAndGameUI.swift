@@ -563,20 +563,9 @@ struct VoxelGameView: View {
                 .overlay(alignment: .bottomTrailing) {
                     // Minecraft-style action column only: Boat, Place, Break, Jump.
                     VStack(spacing: 7) {
-                        HStack(spacing: 6) {
-                            Button { world.toggleBoat() } label: {
-                                Label(world.isInBoat ? "EXIT" : (world.boatCount > 0 ? "BOAT \(world.boatCount)" : "BOARD"), systemImage: "sailboat.fill")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 8)
-                                    .background(world.isInBoat ? Color.blue.opacity(0.75) : Color.black.opacity(0.52), in: RoundedRectangle(cornerRadius: 9))
-                            }
-                        }
                         HStack(spacing: 7) {
                             Button {
-                                world.activeTool = .place
-                                world.performCrosshairAction()
+                                world.performPlaceAction()
                             } label: {
                                 Label("PLACE", systemImage: "plus.square.fill")
                                     .font(.caption.bold())
@@ -678,8 +667,11 @@ struct VoxelGameView: View {
         .sheet(isPresented: $world.showCraftSheet) {
             CraftingSheetView(world: world)
         }
-        .sheet(isPresented: $world.showInventorySheet) {
+        .sheet(isPresented: $world.showInventorySheet, onDismiss: {
+            world.resumeGame()
+        }) {
             InventorySheetView(world: world)
+                .onAppear { world.pauseGame() }
         }
         .sheet(isPresented: $world.showEnchantingSheet) {
             EnchantingSheetView(world: world)

@@ -4753,6 +4753,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         yaw -= deltaX * sensitivity
         pitch = max(-Float.pi * 0.46, min(Float.pi * 0.46, pitch - deltaY * sensitivity))
         updateCameraTransform()
+        updateCrosshairHighlight()
     }
 
     func jump() {
@@ -4864,7 +4865,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         // landing — one authoritative step in VoxelEngine.cpp. jump()
         // sets verticalVelocity = 6.2, which the engine reads as vy.
         let dolphinNear = mobs.contains(where: { $0.kind == .dolphin && simd_distance($0.position, playerPos) < 5.0 })
-        let pState: [String: Any] = ["x": playerPos.x, "y": playerPos.y, "z": playerPos.z, "vy": verticalVelocity, "hasFall": fallStartY != nil, "fallY": fallStartY ?? 0, "yaw": yaw, "moveX": moveInput.x, "moveY": moveInput.y, "dt": dt, "creative": gameMode == .creative, "sprint": isSprinting, "stamina": stamina, "hunger": hunger, "speedPotion": (activePotionEffects[.speed] ?? 0) > 0, "dolphinNear": dolphinNear, "jumpVel": 0]
+        let pState: [String: Any] = ["x": playerPos.x, "y": playerPos.y, "z": playerPos.z, "vy": verticalVelocity, "hasFall": fallStartY != nil, "fallY": fallStartY ?? 0, "yaw": yaw, "moveX": moveInput.x, "moveY": moveInput.y, "dt": dt, "creative": gameMode == .creative, "sprint": isSprinting, "stamina": stamina, "hunger": hunger, "speedPotion": (activePotionEffects[.speed] ?? 0) > 0, "dolphinNear": dolphinNear, "autoJump": UserDefaults.standard.bool(forKey: "minerva.autoJump"), "jumpVel": 0]
         let doorsArr: [[String: Any]] = openDoors.map { ["x": $0.x, "y": $0.y, "z": $0.z] }
         let po = engine.stepPlayer(with: pState, openDoors: doorsArr)
         playerPos = SIMD3<Float>((po["x"] as? NSNumber)?.floatValue ?? playerPos.x, (po["y"] as? NSNumber)?.floatValue ?? playerPos.y, (po["z"] as? NSNumber)?.floatValue ?? playerPos.z)
@@ -5318,8 +5319,8 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
 
     // MARK: - Block & Mob Interaction
 
-    func handleTap(at point: CGPoint, in scnView: SCNView) {
-        let hits = scnView.hitTest(point, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue])
+    func handleTap(at point: CGPoint, in scnView: SCNView, precomputedHits: [SCNHitTestResult]? = nil) {
+        let hits = precomputedHits ?? scnView.hitTest(point, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue])
 
         if let mobHit = hits.first(where: { $0.node.name?.hasPrefix("mob_") == true || $0.node.parent?.name?.hasPrefix("mob_") == true }) {
             let rawName = mobHit.node.name?.hasPrefix("mob_") == true ? mobHit.node.name! : (mobHit.node.parent?.name ?? "")
@@ -5741,13 +5742,107 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         }
     }
 
+    private func updateCrosshairHighlight() {
+        guard let view = activeSceneView, let camera = view.pointOfView,
+              view.bounds.width > 0, view.bounds.height > 0 else { return }
+        let point = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        let options: [SCNHitTestOption: Any] = [
+            .searchMode: SCNHitTestSearchMode.closest.rawValue,
+            .rootNode: chunkMeshesRootNode,
+            .ignoreHiddenNodes: true
+        ]
+        guard let hit = view.hitTest(point, options: options).first else {
+            highlightNode.isHidden = true
+            return
+        }
+        let cameraPosition = camera.presentation.worldPosition
+        let p = hit.worldCoordinates
+        let dx = p.x - cameraPosition.x, dy = p.y - cameraPosition.y, dz = p.z - cameraPosition.z
+        guard dx * dx + dy * dy + dz * dz <= 36.0 else {
+            highlightNode.isHidden = true
+            return
+        }
+        let inward = SCNVector3(p.x - hit.worldNormal.x * 0.01,
+                                p.y - hit.worldNormal.y * 0.01,
+                                p.z - hit.worldNormal.z * 0.01)
+        let coord = BlockCoord.from(worldPosition: inward)
+        guard blocks[coord] != nil else { highlightNode.isHidden = true; return }
+        highlightNode.position = coord.scnVector
+        highlightNode.isHidden = false
+    }
+
     func performCrosshairAction() {
-        guard let view = activeSceneView else {
+        guard let view = activeSceneView, let camera = view.pointOfView else {
             statusMessage = "Game view is still loading"
             return
         }
         let point = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        handleTap(at: point, in: view)
+        // Restrict the action ray to the merged voxel meshes. A scene-wide
+        // hit test also walks mobs, drops, particles and UI helper nodes and
+        // can stall on large worlds.
+        let options: [SCNHitTestOption: Any] = [
+            .searchMode: SCNHitTestSearchMode.closest.rawValue,
+            .rootNode: chunkMeshesRootNode,
+            .ignoreHiddenNodes: true
+        ]
+        let hits = view.hitTest(point, options: options)
+        let maxReach: Float = 6.0
+        let cameraPosition = camera.presentation.worldPosition
+        let reachable = hits.filter { hit in
+            let p = hit.worldCoordinates
+            let dx = p.x - cameraPosition.x
+            let dy = p.y - cameraPosition.y
+            let dz = p.z - cameraPosition.z
+            return dx * dx + dy * dy + dz * dz <= maxReach * maxReach
+        }
+        guard !reachable.isEmpty else {
+            highlightNode.isHidden = true
+            miningProgress = 0
+            miningTarget = nil
+            statusMessage = "No block in reach"
+            return
+        }
+        handleTap(at: point, in: view, precomputedHits: reachable)
+    }
+
+    func performPlaceAction() {
+        // Boarding an existing nearby boat, or deploying a boat while standing
+        // beside water, is routed through PLACE. Away from boats/water this
+        // remains the normal block/item placement control.
+        if isInBoat {
+            toggleBoat()
+            return
+        }
+        if let boat = boatNode {
+            let boatPosition = SIMD3<Float>(Float(boat.position.x), Float(boat.position.y) + 1.0, Float(boat.position.z))
+            if simd_distance(playerPos, boatPosition) <= 4.0 {
+                toggleBoat()
+                return
+            }
+        }
+        if boatCount > 0 && activeDimension == .overworld {
+            let px = Int(floor(playerPos.x)), pz = Int(floor(playerPos.z))
+            let baseY = Int(floor(playerPos.y - 1.4))
+            var waterNearby = false
+            for radius in 0...3 where !waterNearby {
+                for dx in -radius...radius {
+                    for dz in -radius...radius where max(abs(dx), abs(dz)) == radius {
+                        for dy in -2...1 where blocks[BlockCoord(x: px + dx, y: baseY + dy, z: pz + dz)] == .water {
+                            waterNearby = true
+                            break
+                        }
+                        if waterNearby { break }
+                    }
+                    if waterNearby { break }
+                }
+            }
+            if waterNearby {
+                toggleBoat()
+                return
+            }
+        }
+        activeTool = .place
+        performCrosshairAction()
     }
 
     private func tryIgniteObsidianFrame(around coord: BlockCoord) -> Bool {
