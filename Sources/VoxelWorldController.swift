@@ -8,13 +8,14 @@ import MultipeerConnectivity
 
 final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDelegate {
     @Published var selectedBlock: BlockType = .grass
-    @Published var selectedHotbarItem: HotbarItem? = .block(.grass)
+    @Published var selectedHotbarItem: HotbarItem? = nil
     weak var activeSceneView: SCNView?
     @Published var selectedCategory: BlockCategory = .all
     @Published var activeTool: InteractionTool = .place
     @Published var cameraMode: CameraMode = .firstPerson
     @Published var isNightMode: Bool = false
     @Published var isAutoCycleEnabled: Bool = true
+    @Published var isWeatherCycleEnabled: Bool = true
     @Published var weather: WeatherKind = .clear
     @Published var equippedGear: GearTier = .iron
     @Published var gearDurability: Int = GearTier.iron.maxDurability
@@ -38,10 +39,8 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     @Published var activeSlot: Int = 1 // World save slot
     @Published var gameMode: GameMode = .creative
     @Published var hotbarSelection: Int = 0
-    @Published var hotbarSlots: [HotbarItem?] = [
-        .block(.grass), .block(.dirt), .block(.stone), .block(.wood), .block(.planks),
-        .block(.cobblestone), .block(.torch), .block(.glass), .food(.bread)
-    ]
+    // Empty by default: every slot is user-configurable from the inventory.
+    @Published var hotbarSlots: [HotbarItem?] = Array(repeating: nil, count: 9)
     @Published var activeDimension: GameDimension = .overworld
     @Published var currentBiome: BiomeType = .plains
     @Published var discoveredBiomes: Set<String> = []
@@ -192,8 +191,8 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     private var lastSaveEnqueueTime: TimeInterval = 0
 
     private let chunkSize = 12
-    private let chunkRadius = 1
-    private let maxViewDistance: Float = 24.0
+    private var chunkRadius = 1
+    private var maxViewDistance: Float { Float(chunkRadius * chunkSize * 2) }
 
     // Per-slot world seed (0 = legacy unseeded terrain for old saves).
     // Persisted in UserDefaults and inside every snapshot so reloads,
@@ -346,6 +345,10 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         guard hotbarSlots.indices.contains(index) else { return }
         hotbarSelection = index
         selectedHotbarItem = hotbarSlots[index]
+        if let item = selectedHotbarItem, gameMode == .survival, count(for: item) <= 0 {
+            hotbarSlots[index] = nil
+            selectedHotbarItem = nil
+        }
         if let block = hotbarSlots[index]?.blockValue {
             selectedBlock = block
         }
@@ -364,6 +367,10 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     func assignToHotbar(_ item: HotbarItem, slot: Int? = nil) {
         let target = slot ?? hotbarSelection
         guard hotbarSlots.indices.contains(target) else { return }
+        guard count(for: item) > 0 || gameMode == .creative else {
+            statusMessage = "That item is no longer in your inventory"
+            return
+        }
         if gameMode == .creative {
             switch item {
             case .block(let b): if count(for: b) <= 0 { inventory[b] = 64 }
@@ -400,6 +407,36 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         if index == hotbarSelection { selectedHotbarItem = nil }
         saveWorld()
     }
+
+    /// Remove stale hotbar references when a stack is consumed or otherwise reaches zero.
+    private func reconcileHotbarInventory() {
+        guard gameMode == .survival else { return }
+        var changed = false
+        for index in hotbarSlots.indices {
+            if let item = hotbarSlots[index], count(for: item) <= 0 {
+                hotbarSlots[index] = nil
+                changed = true
+            }
+        }
+        if changed {
+            selectedHotbarItem = hotbarSlots[hotbarSelection]
+            saveWorld()
+        }
+    }
+
+    func setWorldRenderDistance(_ value: Int) {
+        let bounded = min(3, max(1, value))
+        guard chunkRadius != bounded else { return }
+        chunkRadius = bounded
+        lastStreamCenter = nil
+        retargetChunkStreaming()
+    }
+
+    func applyWorldRules(dayCycle: Bool, weatherCycle: Bool) {
+        isAutoCycleEnabled = dayCycle
+        isWeatherCycleEnabled = weatherCycle
+    }
+
 
     func villager(for id: UUID) -> WorldMob? { mobs.first(where: { $0.id == id && $0.kind == .villager }) }
 
@@ -1341,9 +1378,36 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         }
     }
 
+    func worldName(for slot: Int) -> String {
+        UserDefaults.standard.string(forKey: "minerva.worldName.\(slot)") ?? "World \(slot)"
+    }
+
+    func createWorld(name: String, seedText: String, mode: GameMode, slot: Int) {
+        guard (1...3).contains(slot) else { return }
+        saveWorld()
+        flushPendingSave()
+        saveQueue.sync {}
+        savePending = false
+        activeSlot = slot
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(cleanName.isEmpty ? "World \(activeSlot)" : cleanName, forKey: "minerva.worldName.\(activeSlot)")
+        deleteWorldFiles(forSlot: activeSlot)
+        let parsedSeed = UInt64(seedText.trimmingCharacters(in: .whitespacesAndNewlines))
+        worldSeed = parsedSeed ?? UInt64.random(in: 1...UInt64.max)
+        UserDefaults.standard.set(worldSeed, forKey: seedKey(forSlot: activeSlot))
+        gameMode = mode
+        resetPlayerForNewWorld()
+        worldLoadStarted = false
+        loadOrGenerateWorld()
+        statusMessage = "Created \(worldName(for: activeSlot)) · Seed \(worldSeed)"
+    }
+
     func selectWorldSlot(_ slot: Int) {
+        guard (1...3).contains(slot) else { return }
         guard slot != activeSlot else { return }
         saveWorld()
+        flushPendingSave()
+        saveQueue.sync {}
         activeSlot = slot
         unlockedAchievements = []
         defeatedHostileCount = 0
@@ -1706,6 +1770,11 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func applyLoadedWorld(snapshot: SavedWorldSnapshot?, legacyEntries: [SavedVoxelEntry]?) {
+        let defaults = UserDefaults.standard
+        let slotSuffix = String(activeSlot)
+        isAutoCycleEnabled = defaults.object(forKey: "minerva.world.\(slotSuffix).dayCycle") as? Bool ?? true
+        isWeatherCycleEnabled = defaults.object(forKey: "minerva.world.\(slotSuffix).weatherCycle") as? Bool ?? true
+        chunkRadius = min(3, max(1, defaults.object(forKey: "minerva.world.\(slotSuffix).renderDistance") as? Int ?? 1))
         streamGeneration &+= 1
         lastStreamCenter = nil
         pendingChunkJobs.removeAll()
@@ -1971,10 +2040,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         unlockedAchievements = []
         defeatedHostileCount = 0
         health = 20; hunger = 20; oxygen = 10; stamina = 100
-        hotbarSlots = [
-            .block(.grass), .block(.dirt), .block(.stone), .block(.wood), .block(.planks),
-            .block(.cobblestone), .block(.torch), .block(.glass), .food(.bread)
-        ]
+        hotbarSlots = Array(repeating: nil, count: 9)
         hotbarSelection = 0
         selectedHotbarItem = hotbarSlots[hotbarSelection]
         if let block = selectedHotbarItem?.blockValue { selectedBlock = block }
@@ -4814,6 +4880,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             return
         }
         if gameplaySuspended || isWorldLoading { lastFrameTime = time; return }
+        reconcileHotbarInventory()
         let dt: Float
         if let prev = lastFrameTime { dt = min(0.05, max(0.001, Float(time - prev))) } else { dt = 0.016 }
         lastFrameTime = time
@@ -4832,7 +4899,8 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
 
         weatherTimer += dt
         let nextWeatherCycle = (weatherTimer >= 45.0)
-        if nextWeatherCycle { weatherTimer = 0 }
+        if isWeatherCycleEnabled && nextWeatherCycle { weatherTimer = 0 }
+        if !isWeatherCycleEnabled { weatherTimer = 0 }
 
         let targetNight: Float = isNightMode ? 1.0 : 0.0
         let shouldUpdateSky = abs(nightProgress - targetNight) > 0.001
@@ -5016,7 +5084,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
 
         // Preserve infrequent world events until the next main-thread tick.
         if let toggledCycleNight { pendingNightCycle = toggledCycleNight }
-        if nextWeatherCycle && activeDimension == .overworld { pendingWeatherCycle = true }
+        if isWeatherCycleEnabled && nextWeatherCycle && activeDimension == .overworld { pendingWeatherCycle = true }
 
         // SceneKit camera movement stays smooth at render frequency. Install at most
         // one chunk mesh per frame so nearby terrain streams in smoothly.

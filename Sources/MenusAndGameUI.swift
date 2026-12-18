@@ -11,202 +11,109 @@ struct MinervaMainMenuView: View {
     let onPlay: () -> Void
     let onSettings: () -> Void
     let onHowToPlay: () -> Void
-
-    @State private var showNewWorldConfirmation = false
-    @State private var showDeleteWorldConfirmation = false
+    @State private var showSinglePlayer = false
+    @State private var showCreateWorld = false
+    @State private var worldName = "My World"
+    @State private var seedText = ""
+    @State private var gameMode: GameMode = .creative
+    @State private var targetSlot: Int = 1
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                colors: [Color(red: 0.035, green: 0.09, blue: 0.13), Color(red: 0.06, green: 0.19, blue: 0.17), Color(red: 0.025, green: 0.055, blue: 0.09)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-
-            // Subtle block-like background decoration
-            GeometryReader { proxy in
-                ZStack {
-                    ForEach(0..<18, id: \.self) { index in
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill(index.isMultiple(of: 2) ? Color.green.opacity(0.10) : Color.white.opacity(0.045))
-                            .frame(width: CGFloat(38 + (index % 4) * 16), height: CGFloat(38 + (index % 4) * 16))
-                            .rotationEffect(.degrees(Double(index * 11)))
-                            .position(
-                                x: CGFloat((index * 83 + 31) % max(Int(proxy.size.width), 1)),
-                                y: CGFloat((index * 57 + 19) % max(Int(proxy.size.height), 1))
-                            )
-                    }
+            LinearGradient(colors: [Color(red: 0.035, green: 0.09, blue: 0.13), Color(red: 0.06, green: 0.19, blue: 0.17), Color(red: 0.025, green: 0.055, blue: 0.09)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                .ignoresSafeArea()
+            VStack(spacing: 18) {
+                Spacer(minLength: 24)
+                Image(systemName: "cube.transparent.fill")
+                    .font(.system(size: 58, weight: .black)).foregroundStyle(.green)
+                Text("MINERVA").font(.system(size: 36, weight: .black, design: .rounded)).tracking(4).foregroundStyle(.white)
+                Text("BUILD • EXPLORE • SURVIVE").font(.caption2.weight(.bold)).tracking(2).foregroundStyle(.green)
+                Spacer()
+                Button { showSinglePlayer = true } label: {
+                    Label("SINGLE PLAYER", systemImage: "person.fill").frame(maxWidth: .infinity).padding(.vertical, 16)
+                }.buttonStyle(MinervaMenuButtonStyle(tint: .green))
+                Button {
+                    if !world.multiplayerEnabled { world.toggleMultiplayerLobby() }
+                    onPlay()
+                } label: {
+                    Label("MULTIPLAYER", systemImage: "person.2.fill").frame(maxWidth: .infinity).padding(.vertical, 16)
+                }.buttonStyle(MinervaMenuButtonStyle(tint: .purple))
+                HStack(spacing: 12) {
+                    Button(action: onSettings) { Label("SETTINGS", systemImage: "gearshape.fill").frame(maxWidth: .infinity).padding(.vertical, 12) }
+                        .buttonStyle(MinervaMenuButtonStyle(tint: .gray))
+                    Button(action: onHowToPlay) { Label("HOW TO PLAY", systemImage: "questionmark.circle.fill").frame(maxWidth: .infinity).padding(.vertical, 12) }
+                        .buttonStyle(MinervaMenuButtonStyle(tint: .gray))
                 }
+                Text("MINERVA • VOXEL SANDBOX").font(.system(size: 9, weight: .bold, design: .monospaced)).tracking(1.4).foregroundStyle(.white.opacity(0.35))
+                Spacer(minLength: 24)
             }
-            .allowsHitTesting(false)
-
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 18) {
-                    VStack(spacing: 7) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 18)
-                                .fill(LinearGradient(colors: [.green.opacity(0.95), .green.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                .frame(width: 76, height: 76)
-                            Image(systemName: "cube.transparent.fill")
-                                .font(.system(size: 38, weight: .black))
-                                .foregroundStyle(.white)
-                        }
-                        Text("MINERVA")
-                            .font(.system(size: 34, weight: .black, design: .rounded))
-                            .tracking(4)
-                            .foregroundStyle(.white)
-                        Text("BUILD • EXPLORE • SURVIVE")
-                            .font(.caption2.weight(.bold))
-                            .tracking(2.2)
-                            .foregroundStyle(.green.opacity(0.9))
-                    }
-                    .padding(.top, 22)
-
-                    VStack(spacing: 10) {
-                        Button(action: onPlay) {
-                            Label("PLAY", systemImage: "play.fill")
-                                .font(.headline.weight(.black))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 15)
-                        }
-                        .buttonStyle(MinervaMenuButtonStyle(tint: .green))
-
-                        HStack(spacing: 10) {
+            .padding(.horizontal, 24).frame(maxWidth: 520)
+        }
+        .sheet(isPresented: $showSinglePlayer) {
+            NavigationStack {
+                List {
+                    Section("Your Worlds") {
+                        ForEach(1...3, id: \.self) { slot in
                             Button {
-                                world.selectWorldSlot(world.activeSlot)
+                                world.selectWorldSlot(slot)
+                                showSinglePlayer = false
                                 onPlay()
                             } label: {
-                                Label("CONTINUE", systemImage: "arrow.clockwise")
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 13)
-                            }
-                            .buttonStyle(MinervaMenuButtonStyle(tint: .blue))
-
-                            Button { showNewWorldConfirmation = true } label: {
-                                Label("NEW WORLD", systemImage: "plus.square.fill")
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 13)
-                            }
-                            .buttonStyle(MinervaMenuButtonStyle(tint: .orange))
-                        }
-
-                        Button { showDeleteWorldConfirmation = true } label: {
-                            Label("DELETE WORLD", systemImage: "trash.fill")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                        }
-                        .buttonStyle(MinervaMenuButtonStyle(tint: .red))
-                    }
-                    .padding(.horizontal, 22)
-
-                    VStack(alignment: .leading, spacing: 11) {
-                        Text("WORLD SELECT")
-                            .font(.caption.weight(.heavy))
-                            .tracking(1.5)
-                            .foregroundStyle(.white.opacity(0.72))
-                        HStack(spacing: 9) {
-                            ForEach(1...3, id: \.self) { slot in
-                                Button {
-                                    world.selectWorldSlot(slot)
-                                } label: {
-                                    VStack(spacing: 5) {
-                                        Image(systemName: world.activeSlot == slot ? "checkmark.circle.fill" : "globe")
-                                            .font(.title3)
-                                        Text("WORLD \(slot)")
-                                            .font(.caption2.bold())
+                                HStack {
+                                    Image(systemName: "globe.americas.fill").foregroundStyle(.green)
+                                    VStack(alignment: .leading) {
+                                        Text(world.worldName(for: slot)).foregroundStyle(.primary)
+                                        Text("World Slot \(slot)").font(.caption).foregroundStyle(.secondary)
                                     }
-                                    .foregroundStyle(world.activeSlot == slot ? .black : .white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(world.activeSlot == slot ? Color.yellow : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.14), lineWidth: 1))
+                                    Spacer()
+                                    if world.activeSlot == slot { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                     }
-                    .padding(.horizontal, 22)
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("GAME MODE")
-                            .font(.caption.weight(.heavy))
-                            .tracking(1.5)
-                            .foregroundStyle(.white.opacity(0.72))
-                        HStack(spacing: 10) {
-                            ForEach(GameMode.allCases, id: \.self) { mode in
-                                Button { world.setGameMode(mode) } label: {
-                                    Label(mode.rawValue, systemImage: mode == .creative ? "hammer.fill" : "heart.fill")
-                                        .font(.subheadline.bold())
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 12)
-                                        .foregroundStyle(world.gameMode == mode ? .black : .white)
-                                        .background(world.gameMode == mode ? Color.yellow : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        Text("Dimension: \(world.activeDimension.rawValue)  ·  Slot: \(world.activeSlot)")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.65))
+                    Section {
+                        Button { showCreateWorld = true } label: { Label("Create New World", systemImage: "plus.circle.fill") }
                     }
-                    .padding(.horizontal, 22)
-
-                    VStack(spacing: 10) {
-                        Button {
-                            world.toggleMultiplayerLobby()
-                        } label: {
-                            Label(world.multiplayerEnabled ? "MULTIPLAYER: SEARCHING" : "MULTIPLAYER / LAN", systemImage: "person.2.fill")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                        }
-                        .buttonStyle(MinervaMenuButtonStyle(tint: .purple))
-
-                        HStack(spacing: 10) {
-                            Button(action: onSettings) {
-                                Label("SETTINGS", systemImage: "gearshape.fill")
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                            }
-                            .buttonStyle(MinervaMenuButtonStyle(tint: .gray))
-
-                            Button(action: onHowToPlay) {
-                                Label("HOW TO PLAY", systemImage: "questionmark.circle.fill")
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                            }
-                            .buttonStyle(MinervaMenuButtonStyle(tint: .gray))
-                        }
-                    }
-                    .padding(.horizontal, 22)
-
-                    Text("MINERVA  •  VOXEL SANDBOX")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .tracking(1.4)
-                        .foregroundStyle(.white.opacity(0.35))
-                        .padding(.bottom, 16)
                 }
-                .frame(maxWidth: 620)
-                .frame(maxWidth: .infinity)
+                .navigationTitle("Single Player")
+                .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { showSinglePlayer = false } } }
             }
-        }
-        .confirmationDialog("Create a new world?", isPresented: $showNewWorldConfirmation, titleVisibility: .visible) {
-            Button("Generate New World", role: .destructive) {
-                world.regenerateNewWorld()
-                onPlay()
+            .sheet(isPresented: $showCreateWorld) {
+                NavigationStack {
+                    Form {
+                        Section("World Identity") {
+                            TextField("World name", text: $worldName)
+                            TextField("Seed (leave blank for random)", text: $seedText).keyboardType(.numbersAndPunctuation)
+                        }
+                        Section("World Slot") {
+                            Picker("Save location", selection: $targetSlot) {
+                                ForEach(1...3, id: \.self) { slot in Text("World Slot \(slot)").tag(slot) }
+                            }
+                        }
+                        Section("Game Mode") {
+                            Picker("Mode", selection: $gameMode) {
+                                ForEach(GameMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+                            }
+                        }
+                        Section {
+                            Text("Each save slot keeps its own world settings. Terrain generation currently uses the standard procedural world generator.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    .navigationTitle("Create World")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showCreateWorld = false } }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Create") {
+                                world.createWorld(name: worldName, seedText: seedText, mode: gameMode, slot: targetSlot)
+                                showCreateWorld = false
+                                showSinglePlayer = false
+                                onPlay()
+                            }
+                        }
+                    }
+                }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This deletes the selected world slot (all dimensions) and generates a brand-new world with a random seed.")
-        }
-        .confirmationDialog("Delete this world?", isPresented: $showDeleteWorldConfirmation, titleVisibility: .visible) {
-            Button("Delete World", role: .destructive) {
-                world.deleteWorld()
-                onPlay()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The selected world slot and all its dimensions will be permanently deleted, then replaced with a fresh world.")
         }
     }
 }
@@ -267,24 +174,12 @@ struct MinervaSettingsView: View {
                     Picker("Difficulty", selection: $difficulty) {
                         ForEach(["Peaceful", "Easy", "Normal", "Hard"], id: \.self) { Text($0) }
                     }
-                    Picker("Dimension", selection: Binding(get: { world.activeDimension }, set: { world.selectDimension($0) })) {
-                        ForEach(GameDimension.allCases) { dimension in Text(dimension.rawValue).tag(dimension) }
-                    }
-                    Picker("World slot", selection: Binding(get: { world.activeSlot }, set: { world.selectWorldSlot($0) })) {
-                        ForEach(1...3, id: \.self) { slot in Text("World \(slot)").tag(slot) }
-                    }
                     Toggle("Auto-jump preference", isOn: $autoJump)
                     Toggle("Keep inventory on defeat", isOn: $keepInventory)
-                    Toggle("Mob spawning", isOn: $mobSpawning)
-                    Toggle("Automatic day / night cycle", isOn: Binding(get: { world.isAutoCycleEnabled }, set: { _ in world.toggleAutoCycle() }))
-                    Toggle("Weather cycle preference", isOn: $weatherCycle)
                 }
                 Section("Video and Graphics") {
                     Picker("Graphics quality", selection: $graphics) {
                         ForEach(["Fast", "Balanced", "Fancy"], id: \.self) { Text($0) }
-                    }
-                    Picker("Render distance", selection: $renderDistance) {
-                        Text("Near").tag(0); Text("Normal").tag(1); Text("Far").tag(2)
                     }
                     Toggle("Clouds", isOn: $clouds)
                     Toggle("Particles preference", isOn: $particles)
@@ -322,12 +217,9 @@ struct MinervaSettingsView: View {
                     }
                     Toggle("Subtitles preference", isOn: $showSubtitles)
                 }
-                Section("World Rules") {
+                Section("Application") {
                     Toggle("Autosave preference", isOn: $autosave)
-                    Toggle("Fire spread preference", isOn: $fireSpread)
-                    Toggle("Friendly fire preference", isOn: $friendlyFire)
                     Toggle("Multiplayer LAN", isOn: Binding(get: { world.multiplayerEnabled }, set: { _ in world.toggleMultiplayerLobby() }))
-                    Button("Regenerate current world", role: .destructive) { confirmWorldReset = true }
                 }
                 Section("Accessibility") {
                     Toggle("Show coordinates", isOn: $showCoordinates)
@@ -362,6 +254,98 @@ struct MinervaSettingsView: View {
     }
 }
 
+
+struct MinervaPauseMenuView: View {
+    let onResume: () -> Void
+    let onWorldSettings: () -> Void
+    let onMainMenu: () -> Void
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 14) {
+                Button(action: onResume) { Label("Resume Game", systemImage: "play.fill").frame(maxWidth: .infinity).padding() }
+                    .buttonStyle(.borderedProminent)
+                Button(action: onWorldSettings) { Label("World Settings", systemImage: "slider.horizontal.3").frame(maxWidth: .infinity).padding() }
+                    .buttonStyle(.bordered)
+                Button(action: onMainMenu) { Label("Main Menu", systemImage: "house.fill").frame(maxWidth: .infinity).padding() }
+                    .buttonStyle(.bordered)
+            }
+            .padding()
+            .navigationTitle("Game Paused")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+struct MinervaWorldSettingsView: View {
+    @ObservedObject var world: VoxelWorldController
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage private var renderDistance: Int
+    @AppStorage private var dayCycle: Bool
+    @AppStorage private var weatherCycle: Bool
+
+    init(world: VoxelWorldController) {
+        self.world = world
+        let suffix = String(world.activeSlot)
+        _renderDistance = AppStorage(wrappedValue: 1, "minerva.world.\(suffix).renderDistance")
+        _dayCycle = AppStorage(wrappedValue: true, "minerva.world.\(suffix).dayCycle")
+        _weatherCycle = AppStorage(wrappedValue: true, "minerva.world.\(suffix).weatherCycle")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("World") {
+                    Picker("Render distance", selection: $renderDistance) {
+                        Text("Near").tag(1); Text("Normal").tag(2); Text("Far").tag(3)
+                    }
+                    Toggle("Day / night cycle", isOn: $dayCycle)
+                    Toggle("Weather cycle", isOn: $weatherCycle)
+                }
+                Section {
+                    Text("These settings are stored separately for each world. Render distance and day/weather cycles are applied to the running world.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("World Settings")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
+            .onAppear { applyRules() }
+            .onChange(of: renderDistance) { _ in world.setWorldRenderDistance(renderDistance) }
+            .onChange(of: dayCycle) { _ in applyRules() }
+            .onChange(of: weatherCycle) { _ in applyRules() }
+        }
+    }
+
+    private func applyRules() { world.applyWorldRules(dayCycle: dayCycle, weatherCycle: weatherCycle); world.setWorldRenderDistance(renderDistance) }
+}
+
+struct HoldRepeatActionButton: View {
+    let title: String
+    let systemImage: String
+    let tint: Color
+    let action: () -> Void
+    @State private var repeatTimer: Timer?
+    @State private var pressed = false
+
+    var body: some View {
+        Label(title, systemImage: systemImage)
+            .font(.caption.bold()).foregroundStyle(.white)
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(tint.opacity(pressed ? 1.0 : 0.78), in: RoundedRectangle(cornerRadius: 10))
+            .onLongPressGesture(minimumDuration: 0, pressing: { down in
+                if down && !pressed {
+                    pressed = true
+                    action()
+                    repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.14, repeats: true) { _ in action() }
+                } else if !down && pressed {
+                    pressed = false
+                    repeatTimer?.invalidate()
+                    repeatTimer = nil
+                }
+            }, perform: {})
+            .onDisappear { repeatTimer?.invalidate(); repeatTimer = nil; pressed = false }
+    }
+}
+
 struct MinervaHowToPlayView: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -376,7 +360,7 @@ struct MinervaHowToPlayView: View {
                     Label("Tap ... on the hotbar (or the bag icon) to open the Minecraft-style Inventory.", systemImage: "square.grid.3x3.fill")
                     Label("Tap any hotbar slot to select a block, food, or potion.", systemImage: "hand.tap.fill")
                     Label("Tap PLACE to place blocks, interact with chests/doors/beds, or eat food & drink potions.", systemImage: "plus.square.fill")
-                    Label("Aim at a block, then tap BREAK to mine it.", systemImage: "hammer.fill")
+                    Label("Aim at a block and hold BREAK to keep mining until it breaks or you release.", systemImage: "hammer.fill")
                 }
                 Section("Survival & World") {
                     Label("Manage health, hunger, equipment and resources.", systemImage: "heart.fill")
@@ -398,6 +382,8 @@ struct VoxelGameView: View {
     @State private var isShowingMainMenu = true
     @State private var isShowingSettings = false
     @State private var isShowingHowToPlay = false
+    @State private var isShowingPauseMenu = false
+    @State private var isShowingWorldSettings = false
 
     var body: some View {
         Group {
@@ -456,7 +442,7 @@ struct VoxelGameView: View {
                     HStack(spacing: 8) {
                     Button {
                         world.pauseGame()
-                        isShowingMainMenu = true
+                        isShowingPauseMenu = true
                     } label: {
                         Image(systemName: "pause.fill")
                             .font(.caption.bold())
@@ -660,6 +646,19 @@ struct VoxelGameView: View {
         }
         .sheet(isPresented: $isShowingSettings) {
             MinervaSettingsView(world: world)
+        }
+        .sheet(isPresented: $isShowingWorldSettings) {
+            MinervaWorldSettingsView(world: world)
+        }
+        .sheet(isPresented: $isShowingPauseMenu, onDismiss: {
+            if !isShowingMainMenu { world.resumeGame() }
+        }) {
+            MinervaPauseMenuView(
+                onResume: { isShowingPauseMenu = false; world.resumeGame() },
+                onWorldSettings: { isShowingPauseMenu = false; isShowingWorldSettings = true },
+                onMainMenu: { isShowingPauseMenu = false; isShowingMainMenu = true }
+            )
+            .presentationDetents([.medium])
         }
         .sheet(isPresented: $isShowingHowToPlay) {
             MinervaHowToPlayView()
