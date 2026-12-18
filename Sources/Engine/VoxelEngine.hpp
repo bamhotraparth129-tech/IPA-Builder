@@ -176,6 +176,7 @@ struct PlayerStepInput {
     int hunger = 20;
     bool hasSpeedPotion = false;
     bool dolphinNear = false;
+    bool autoJump = false;
     float jumpVelocity = 0;             // >0 requests a jump this step
 };
 struct PlayerStepOutput {

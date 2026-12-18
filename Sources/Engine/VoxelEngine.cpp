@@ -1197,23 +1197,24 @@ PlayerStepOutput Engine::stepPlayer(const PlayerStepInput& in,
     const float nextX = px + dirX * moveSpeed * in.dt;
     const float nextZ = pz + dirZ * moveSpeed * in.dt;
 
+    bool autoSteppedThisFrame = false;
     auto tryMoveAxisX = [&](float nx) {
         if (!collidesHorizontal(*this, nx, pz, radius, feetY, headY, openDoors)) { px = nx; return; }
-        if (collidesHorizontal(*this, nx, pz, radius, feetY, feetY, openDoors) &&
+        if (in.autoJump && !autoSteppedThisFrame && vy <= 0.05f &&
+            collidesHorizontal(*this, nx, pz, radius, feetY, feetY, openDoors) &&
             !collidesHorizontal(*this, nx, pz, radius, feetY + 1, headY + 1, openDoors)) {
-            px = nx; py += 1.05f;  // auto-step one block
+            px = nx; py += 1.0f; autoSteppedThisFrame = true;
         }
     };
     auto tryMoveAxisZ = [&](float nz) {
         if (!collidesHorizontal(*this, px, nz, radius, feetY, headY, openDoors)) { pz = nz; return; }
-        if (collidesHorizontal(*this, px, nz, radius, feetY, feetY, openDoors) &&
+        if (in.autoJump && !autoSteppedThisFrame && vy <= 0.05f &&
+            collidesHorizontal(*this, px, nz, radius, feetY, feetY, openDoors) &&
             !collidesHorizontal(*this, px, nz, radius, feetY + 1, headY + 1, openDoors)) {
-            pz = nz; py += 1.05f;
+            pz = nz; py += 1.0f; autoSteppedThisFrame = true;
         }
     };
     tryMoveAxisX(nextX);
-    // Recompute feet/head after a possible step-up on X (Swift kept the
-    // originals; keep its behaviour: same feetY/headY for Z).
     tryMoveAxisZ(nextZ);
 
     const int feetCoordY = static_cast<int>(std::floor(py - 1.55f));

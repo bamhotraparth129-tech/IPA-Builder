@@ -247,6 +247,7 @@ NSString* EventTypeName(MobEvent::Type t) {
     in.stamina = static_cast<float>(Dbl(state, "stamina", 100));
     in.hunger = static_cast<int>(Int(state, "hunger", 20));
     in.hasSpeedPotion = Bool(state, "speedPotion"); in.dolphinNear = Bool(state, "dolphinNear");
+    in.autoJump = Bool(state, "autoJump");
     in.jumpVelocity = static_cast<float>(Dbl(state, "jumpVel"));
     std::set<Coord> doors;
     for (NSDictionary* d : openDoors) if ([d isKindOfClass:[NSDictionary class]]) doors.insert(CoordOf(d));
