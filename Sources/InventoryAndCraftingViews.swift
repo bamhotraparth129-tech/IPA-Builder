@@ -187,6 +187,7 @@ struct InventorySheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTab: InventoryTab = .all
     @State private var searchText: String = ""
+    @State private var personalCraftGrid: [BlockType?] = Array(repeating: nil, count: 4)
 
     private let columns = Array(repeating: GridItem(.flexible(minimum: 24, maximum: 44), spacing: 3), count: 9)
 
@@ -248,82 +249,135 @@ struct InventorySheetView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                HStack {
-                    Text("Inventory").font(.system(.headline, design: .monospaced).bold())
-                    Spacer()
-                    Button("Equipment & XP") { selectedTab = .gear }
-                        .font(.caption.bold())
-                        .buttonStyle(.bordered)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color(red: 0.72, green: 0.72, blue: 0.72))
-
-                if selectedTab == .gear {
-                    gearAndAchievementsList
-                } else {
-                    ScrollView {
-                        LazyVGrid(columns: columns, spacing: 3) {
-                            ForEach(gridItems) { entry in
-                                let isEquipped = world.hotbarSlots[world.hotbarSelection] == entry.item
+            GeometryReader { proxy in
+                let slot = min((proxy.size.width - 30) / 9, 38)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(spacing: 3) {
+                            let armorSymbols = ["crown.fill", "shield.fill", "figure.stand", "shoe.fill"]
+                            ForEach(0..<4, id: \.self) { index in
+                                ZStack {
+                                    Rectangle().fill(Color(red: 0.54, green: 0.54, blue: 0.54))
+                                    Image(systemName: armorSymbols[index])
+                                        .font(.system(size: slot * 0.34, weight: .regular))
+                                        .foregroundStyle(Color(white: 0.72))
+                                }
+                                .frame(width: slot * 0.68, height: slot * 0.68)
+                                .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
+                                .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
+                            }
+                        }
+                        ZStack {
+                            Rectangle().fill(Color(red: 0.68, green: 0.68, blue: 0.68))
+                            VStack(spacing: 0) {
+                                Rectangle().fill(Color(red: 0.63, green: 0.43, blue: 0.29))
+                                    .frame(width: slot * 0.62, height: slot * 0.62)
+                                    .overlay(alignment: .top) { Rectangle().fill(Color(red: 0.25, green: 0.16, blue: 0.11)).frame(height: slot * 0.13) }
+                                HStack(spacing: 0) {
+                                    Rectangle().fill(Color(red: 0.22, green: 0.48, blue: 0.43)).frame(width: slot * 0.28)
+                                    Rectangle().fill(Color(red: 0.18, green: 0.43, blue: 0.39)).frame(width: slot * 0.62, height: slot * 0.92)
+                                    Rectangle().fill(Color(red: 0.22, green: 0.48, blue: 0.43)).frame(width: slot * 0.28)
+                                }
+                                HStack(spacing: slot * 0.08) {
+                                    Rectangle().fill(Color(red: 0.20, green: 0.25, blue: 0.55)).frame(width: slot * 0.37, height: slot * 0.92)
+                                    Rectangle().fill(Color(red: 0.20, green: 0.25, blue: 0.55)).frame(width: slot * 0.37, height: slot * 0.92)
+                                }
+                            }
+                            .frame(height: slot * 2.75)
+                        }
+                        .frame(width: slot * 1.8, height: slot * 3.0)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Crafting").font(.system(size: 12, design: .monospaced))
+                            HStack(spacing: 5) {
+                                LazyVGrid(columns: [GridItem(.fixed(slot * 0.68), spacing: 2), GridItem(.fixed(slot * 0.68), spacing: 2)], spacing: 2) {
+                                    ForEach(0..<4, id: \.self) { index in
+                                        Button { personalCraftGrid[index] = nil } label: {
+                                            ZStack {
+                                                Rectangle().fill(Color(red: 0.54, green: 0.54, blue: 0.54))
+                                                if let block = personalCraftGrid[index] {
+                                                    Image(uiImage: block.previewImage).interpolation(.none).resizable().scaledToFit().padding(3)
+                                                }
+                                            }
+                                            .frame(width: slot * 0.68, height: slot * 0.68)
+                                            .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
+                                            .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .dropDestination(for: String.self) { tokens, _ in
+                                            guard let token = tokens.first, let item = HotbarItem(storageToken: token), let block = item.blockValue else { return false }
+                                            personalCraftGrid[index] = block
+                                            return true
+                                        }
+                                    }
+                                }
+                                Image(systemName: "arrow.right").foregroundStyle(.secondary)
                                 Button {
-                                    world.assignToHotbar(entry.item, slot: world.hotbarSelection)
+                                    let grid = [personalCraftGrid[0], personalCraftGrid[1], nil, personalCraftGrid[2], personalCraftGrid[3], nil, nil, nil, nil]
+                                    if let recipe = CraftCatalog.all.first(where: { ClassicCraftingPatterns.matches(grid, recipe: $0) }), world.canCraft(recipe) {
+                                        world.craft(recipe)
+                                        personalCraftGrid = Array(repeating: nil, count: 4)
+                                    }
                                 } label: {
-                                    MinecraftSlotTile(
-                                        item: entry.item,
-                                        quantity: entry.count,
-                                        showQuantity: world.gameMode == .survival,
-                                        isSelected: isEquipped
-                                    )
+                                    ZStack {
+                                        Rectangle().fill(Color(red: 0.54, green: 0.54, blue: 0.54))
+                                        if let recipe = CraftCatalog.all.first(where: { ClassicCraftingPatterns.matches([personalCraftGrid[0], personalCraftGrid[1], nil, personalCraftGrid[2], personalCraftGrid[3], nil, nil, nil, nil], recipe: $0) }) {
+                                            Image(uiImage: recipe.foodOutput?.previewImage ?? recipe.output.previewImage)
+                                                .interpolation(.none).resizable().scaledToFit().padding(4)
+                                        }
+                                    }
+                                    .frame(width: slot * 0.85, height: slot * 0.85)
+                                    .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
+                                    .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .background(Color(red: 0.77, green: 0.77, blue: 0.77))
+                        Spacer(minLength: 0)
                     }
-                }
-
-                VStack(spacing: 5) {
-                    HStack {
-                        Text("Hotbar").font(.system(.caption, design: .monospaced).bold())
-                        Spacer()
-                        Text(world.hotbarSlots[world.hotbarSelection]?.displayName ?? "Empty slot")
-                            .font(.caption2)
-                        if world.hotbarSlots[world.hotbarSelection] != nil {
-                            Button("Clear") { world.clearHotbarSlot(world.hotbarSelection) }
-                                .font(.caption2.bold())
-                        }
-                    }
-                    .foregroundStyle(.white)
-                    HStack(spacing: 3) {
-                        ForEach(0..<9, id: \.self) { index in
-                            let item = world.hotbarSlots[index]
-                            Button { world.selectHotbarSlot(index) } label: {
-                                MinecraftSlotTile(
-                                    item: item,
-                                    quantity: item.map { world.count(for: $0) } ?? 0,
-                                    showQuantity: world.gameMode == .survival && item != nil,
-                                    isSelected: world.hotbarSelection == index
-                                )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Inventory").font(.system(size: 15, design: .monospaced))
+                    if selectedTab == .gear {
+                        gearAndAchievementsList
+                    } else {
+                        ScrollView {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 9), spacing: 2) {
+                                ForEach(gridItems.prefix(27)) { entry in
+                                    Button { world.assignToHotbar(entry.item, slot: world.hotbarSelection) } label: {
+                                        MinecraftSlotTile(item: entry.item, quantity: entry.count,
+                                                          showQuantity: world.gameMode == .survival, isSelected: false)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .draggable(entry.item.storageToken)
+                                }
                             }
-                            .buttonStyle(.plain)
+                            .padding(2)
+                        }
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 9), spacing: 2) {
+                            ForEach(0..<9, id: \.self) { index in
+                                let item = world.hotbarSlots[index]
+                                Button { world.selectHotbarSlot(index) } label: {
+                                    MinecraftSlotTile(item: item, quantity: item.map { world.count(for: $0) } ?? 0,
+                                                      showQuantity: world.gameMode == .survival && item != nil,
+                                                      isSelected: world.hotbarSelection == index)
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
+                    HStack {
+                        Button("Equipment & XP") { selectedTab = .gear }.font(.caption)
+                        Spacer()
+                        Text(world.gameMode.rawValue).font(.caption2.monospaced())
+                    }
                 }
-                .padding(8)
-                .background(Color(white: 0.20))
+                .padding(7)
+                .background(Color(red: 0.77, green: 0.77, blue: 0.77))
+                .overlay(Rectangle().stroke(Color.black.opacity(0.8), lineWidth: 2))
             }
             .background(Color(red: 0.77, green: 0.77, blue: 0.77))
-            .navigationTitle("Inventory • \(world.gameMode.rawValue)")
+            .navigationTitle("Inventory")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-            }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
     }
 
@@ -518,93 +572,211 @@ struct EnchantingSheetView: View {
 
 // MARK: - Crafting, Smelting & Food Sheet
 
+private enum ClassicCraftingPatterns {
+    static func pattern(for recipe: CraftRecipe) -> [BlockType?] {
+        let e: BlockType? = nil
+        switch recipe.id {
+        case "planks_oak": return [e,e,e,e,.wood,e,e,e,e]
+        case "planks_spruce": return [e,e,e,e,.spruceLog,e,e,e,e]
+        case "planks_birch": return [e,e,e,e,.birchLog,e,e,e,e]
+        case "craft_table": return [.planks,.planks,e,.planks,.planks,e,e,e,e]
+        case "furnace_block": return [.cobblestone,.cobblestone,.cobblestone,.cobblestone,e,.cobblestone,.cobblestone,.cobblestone,.cobblestone]
+        case "bed_block": return [.wool,.wool,e,.planks,.planks,e,e,e,e]
+        case "crop_seeds": return [e,.leaves,e,e,.dirt,e,e,e,e]
+        case "door_block": return [.planks,.planks,e,.planks,e,e,.planks,e,e]
+        case "chest_block": return [.planks,.planks,e,.planks,e,e,.planks,e,e]
+        case "torches": return [e,.coalOre,e,e,.planks,e,e,e,e]
+        case "soul_torches": return [e,.soulSand,e,e,.planks,e,e,e,e]
+        case "stone_bricks": return [e,e,e,.stone,.stone,e,e,e,e]
+        case "bricks": return [e,e,e,.clay,.clay,e,e,e,e]
+        case "glass_pane": return [.sand,.sand,.coalOre,e,e,e,e,e,e]
+        case "tnt_block": return [.sand,.sand,e,e,.redstoneOre,e,e,e,e]
+        case "redstone_wire": return [e,e,e,e,.redstoneOre,e,e,e,e]
+        case "lever_switch": return [e,.cobblestone,e,e,.planks,e,e,e,e]
+        case "pressure_plate": return [e,e,e,.planks,.planks,e,e,e,e]
+        case "redstone_repeater": return [e,.torch,e,.stone,.redstoneDust,.stone,e,e,e]
+        case "redstone_lamp": return [e,.glowstone,e,.redstoneDust,e,e,e,e,e]
+        case "redstone_button": return [e,e,e,.stone,.stone,e,.redstoneDust,e,e]
+        case "piston_mech": return [.planks,e,e,.cobblestone,.redstoneDust,e,.cobblestone,e,e]
+        case "portal_core": return [.obsidian,.obsidian,.obsidian,.obsidian,.endCrystal,e,e,e,e]
+        case "bread_food": return [e,e,e,.leaves,.leaves,e,e,e,e]
+        case "mutton_food": return [e,.wool,e,e,.coalOre,e,e,e,e]
+        default:
+            // Every catalog recipe has a deterministic shaped fallback. Ingredient order
+            // follows the recipe definition and each required unit occupies one slot.
+            var cells = Array<BlockType?>(repeating: nil, count: 9)
+            var index = 0
+            for (type, amount) in recipe.ingredients {
+                for _ in 0..<amount where index < 9 { cells[index] = type; index += 1 }
+            }
+            return cells
+        }
+    }
+
+    static func matches(_ grid: [BlockType?], recipe: CraftRecipe) -> Bool {
+        guard grid.count == 9 else { return false }
+        let pattern = pattern(for: recipe)
+        let points = (0..<9).compactMap { i -> (Int, Int, BlockType)? in
+            guard let type = pattern[i] else { return nil }
+            return (i % 3, i / 3, type)
+        }
+        guard !points.isEmpty else { return false }
+        let minX = points.map(\.0).min()!, maxX = points.map(\.0).max()!
+        let minY = points.map(\.1).min()!, maxY = points.map(\.1).max()!
+        let normalized = points.map { ($0.0 - minX, $0.1 - minY, $0.2) }
+        for mirrored in [false, true] {
+            let width = maxX - minX
+            let transformed = normalized.map { (mirrored ? width - $0.0 : $0.0, $0.1, $0.2) }
+            for oy in 0...(2 - (maxY - minY)) {
+                for ox in 0...(2 - width) {
+                    var candidate = Array<BlockType?>(repeating: nil, count: 9)
+                    for (x, y, type) in transformed { candidate[(y + oy) * 3 + x + ox] = type }
+                    if candidate == grid { return true }
+                }
+            }
+        }
+        return false
+    }
+}
+
 struct CraftingSheetView: View {
     @ObservedObject var world: VoxelWorldController
     @Environment(\.dismiss) private var dismiss
+    @State private var craftingGrid: [BlockType?] = Array(repeating: nil, count: 9)
+
+    private let slotColor = Color(red: 0.54, green: 0.54, blue: 0.54)
+    private var matchedRecipe: CraftRecipe? {
+        CraftCatalog.all.first { ClassicCraftingPatterns.matches(craftingGrid, recipe: $0) }
+    }
+    private var inventoryBlocks: [BlockType] {
+        BlockType.allCases.filter { world.gameMode == .creative || world.count(for: $0) > 0 }
+    }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Crafting").font(.system(.title3, design: .monospaced).bold())
-                        .frame(maxWidth: .infinity)
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                        ForEach(CraftCatalog.all) { recipe in
-                            let craftable = world.canCraft(recipe)
-                            Button { world.craft(recipe) } label: {
-                                VStack(spacing: 5) {
-                                    Image(uiImage: recipe.output.previewImage)
-                                        .interpolation(.none).resizable().scaledToFit().frame(width: 38, height: 38)
-                                    Text(recipe.title)
-                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                        .multilineTextAlignment(.center).lineLimit(2)
-                                    Text(recipe.ingredients.map { "\($0.0.rawValue) ×\($0.1)" }.joined(separator: " + "))
-                                        .font(.system(size: 8, design: .monospaced))
-                                        .multilineTextAlignment(.center).lineLimit(3)
-                                    Text(craftable ? "CRAFT" : "MISSING ITEMS")
-                                        .font(.system(size: 8, weight: .black, design: .monospaced))
-                                        .foregroundStyle(craftable ? Color.green : Color.secondary)
+            GeometryReader { proxy in
+                let slot = min((proxy.size.width - 58) / 9, 38)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Crafting")
+                            .font(.system(size: 19, weight: .regular, design: .monospaced))
+                            .frame(maxWidth: .infinity)
+                        HStack(alignment: .center, spacing: 10) {
+                            LazyVGrid(columns: Array(repeating: GridItem(.fixed(slot), spacing: 2), count: 3), spacing: 2) {
+                                ForEach(0..<9, id: \.self) { index in
+                                    craftingSlot(index, size: slot)
                                 }
-                                .frame(maxWidth: .infinity, minHeight: 112)
-                                .padding(5)
-                                .background(Color(red: 0.68, green: 0.68, blue: 0.68))
-                                .overlay(Rectangle().stroke(Color.black.opacity(0.55), lineWidth: 1.5))
+                            }
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 32, weight: .light))
+                                .foregroundStyle(Color(white: 0.55))
+                            Button {
+                                if let recipe = matchedRecipe, world.canCraft(recipe) {
+                                    world.craft(recipe)
+                                    craftingGrid = Array(repeating: nil, count: 9)
+                                }
+                            } label: {
+                                ZStack {
+                                    Rectangle().fill(slotColor)
+                                    if let recipe = matchedRecipe {
+                                        Image(uiImage: recipe.foodOutput?.previewImage ?? recipe.output.previewImage)
+                                            .interpolation(.none).resizable().scaledToFit().padding(5)
+                                    }
+                                }
+                                .frame(width: slot * 1.35, height: slot * 1.35)
+                                .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
+                                .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
                             }
                             .buttonStyle(.plain)
-                            .disabled(!craftable)
+                            .disabled(matchedRecipe == nil || !(matchedRecipe.map(world.canCraft) ?? false))
                         }
-                    }
-
-                    Text("Inventory").font(.system(.headline, design: .monospaced).bold())
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 9), spacing: 3) {
-                        ForEach(BlockType.allCases.filter { world.gameMode == .creative || world.count(for: $0) > 0 }, id: \.self) { block in
-                            MinecraftSlotTile(item: .block(block), quantity: world.count(for: block), showQuantity: world.gameMode == .survival, isSelected: false)
-                                .onTapGesture { world.assignToHotbar(.block(block)) }
-                        }
-                    }
-                    .padding(6)
-                    .background(Color(red: 0.77, green: 0.77, blue: 0.77))
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Furnace").font(.system(.headline, design: .monospaced).bold())
-                        Text("Queued: \(world.queuedSmeltCount)  •  Burn: \(String(format: "%.1fs", world.furnaceBurnRemaining))")
-                            .font(.caption.monospaced())
-                        ProgressView(value: world.furnaceSmeltProgress)
-                        Button("Queue Smelt") { world.queueFurnaceSmelt() }
-                            .buttonStyle(.borderedProminent)
-                    }
-                    .padding(10)
-                    .background(Color(red: 0.77, green: 0.77, blue: 0.77))
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Food & Farming").font(.system(.headline, design: .monospaced).bold())
-                        ForEach(FoodKind.allCases) { food in
-                            HStack {
-                                Image(uiImage: food.previewImage).interpolation(.none).resizable().frame(width: 26, height: 26)
-                                Text("\(food.rawValue) ×\(world.foodCount(for: food))").font(.caption.monospaced())
-                                Spacer()
-                                if food.cookingResult != nil {
-                                    Button("Cook") { world.cookFood(food) }
-                                        .disabled(world.foodCount(for: food) <= 0 || world.count(for: .coalOre) <= 0)
-                                } else if food.isEdible {
-                                    Button("Hotbar") { world.assignToHotbar(.food(food)); dismiss() }
-                                        .disabled(world.gameMode == .survival && world.foodCount(for: food) <= 0)
+                        Text("Inventory")
+                            .font(.system(size: 17, weight: .regular, design: .monospaced))
+                            .padding(.top, 2)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 20), spacing: 2), count: 9), spacing: 2) {
+                            ForEach(inventoryBlocks, id: \.self) { block in
+                                Button { addToGrid(block) } label: {
+                                    classicItemSlot(.block(block), count: world.count(for: block), size: slot)
                                 }
+                                .buttonStyle(.plain)
+                                .draggable(HotbarItem.block(block).storageToken)
                             }
                         }
-                        Button("Bake Bread (3 Wheat)") { world.bakeBread() }
-                            .disabled(world.foodCount(for: .wheat) < 3)
+                        .padding(2)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 20), spacing: 2), count: 9), spacing: 2) {
+                            ForEach(0..<9, id: \.self) { index in
+                                Button { world.selectHotbarSlot(index) } label: {
+                                    if let item = world.hotbarSlots[index] {
+                                        classicItemSlot(item, count: world.count(for: item), size: slot)
+                                    } else { emptySlot(size: slot) }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.top, 4)
+                        if let recipe = matchedRecipe {
+                            Text(world.canCraft(recipe) ? "\(recipe.title)" : "Missing ingredients: \(recipe.title)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(world.canCraft(recipe) ? .primary : .secondary)
+                        }
                     }
-                    .padding(10)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                     .background(Color(red: 0.77, green: 0.77, blue: 0.77))
                 }
-                .padding(10)
+                .background(Color(red: 0.77, green: 0.77, blue: 0.77))
             }
-            .background(Color(red: 0.77, green: 0.77, blue: 0.77))
             .navigationTitle("Crafting Table")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
+    }
+
+    @ViewBuilder private func craftingSlot(_ index: Int, size: CGFloat) -> some View {
+        Button {
+            craftingGrid[index] = nil
+        } label: {
+            ZStack {
+                Rectangle().fill(slotColor)
+                if let block = craftingGrid[index] {
+                    Image(uiImage: block.previewImage).interpolation(.none).resizable().scaledToFit().padding(4)
+                }
+            }
+            .frame(width: size, height: size)
+            .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
+            .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .dropDestination(for: String.self) { tokens, _ in
+            guard let token = tokens.first, let item = HotbarItem(storageToken: token), let block = item.blockValue else { return false }
+            craftingGrid[index] = block
+            return true
+        }
+    }
+
+    private func addToGrid(_ block: BlockType?) {
+        guard let block, let index = craftingGrid.firstIndex(where: { $0 == nil }) else { return }
+        craftingGrid[index] = block
+    }
+
+    private func emptySlot(size: CGFloat) -> some View {
+        Rectangle().fill(slotColor).frame(height: size)
+            .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
+            .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
+    }
+
+    private func classicItemSlot(_ item: HotbarItem, count: Int, size: CGFloat) -> some View {
+        ZStack(alignment: .bottomTrailing) {
+            Rectangle().fill(slotColor)
+            Image(uiImage: item.previewImage).interpolation(.none).resizable().scaledToFit().padding(4)
+            if world.gameMode == .survival {
+                Text("\(count)").font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white).shadow(color: .black, radius: 1).padding(2)
+            }
+        }
+        .frame(height: size)
+        .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
+        .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
     }
 }
 

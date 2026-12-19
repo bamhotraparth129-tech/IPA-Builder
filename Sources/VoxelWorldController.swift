@@ -4600,6 +4600,10 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     private func removeBlockInternal(coord: BlockCoord, markModified: Bool = true) {
+        // Remove from the Swift-side block map/nodes as well as the C++ engine.
+        // The dictionary is used by ray targeting, collision, saving and gameplay;
+        // leaving it populated makes mined terrain appear to remain in the world.
+        applyMirroredEdit(coord, nil)
         if markModified { modifiedCoords.insert(coord) }
         openDoors.remove(coord)
         redstoneToggledDoors.remove(coord)
@@ -5561,15 +5565,41 @@ final class VoxelWorldController: NSObject, ObservableObject {
             // Merged chunk-mesh vertices are world-space and the hit node's
             // position is the origin, so derive the cell from the hit point
             // (nudged inside the face) instead of node.position.
-            let inward = SCNVector3(hit.worldCoordinates.x - hit.worldNormal.x * 0.01,
-                                    hit.worldCoordinates.y - hit.worldNormal.y * 0.01,
-                                    hit.worldCoordinates.z - hit.worldNormal.z * 0.01)
-            let targetCoord = BlockCoord.from(worldPosition: inward)
-            highlightNode.position = targetCoord.scnVector
-            highlightNode.isHidden = false
-            hitCoordAndNormal = (targetCoord, hit.worldNormal)
+            // SceneKit's merged chunk meshes can report a hit point a fraction
+            // outside the voxel face. Nudge farther into the face, then resolve
+            // against the authoritative Swift block map so a valid surface hit
+            // never becomes a false "No block targeted" result.
+            let inward = SCNVector3(hit.worldCoordinates.x - hit.worldNormal.x * 0.08,
+                                    hit.worldCoordinates.y - hit.worldNormal.y * 0.08,
+                                    hit.worldCoordinates.z - hit.worldNormal.z * 0.08)
+            let baseCoord = BlockCoord.from(worldPosition: inward)
+            let candidateCoords = (-1...1).flatMap { dx in
+                (-1...1).flatMap { dy in
+                    (-1...1).map { dz in
+                        BlockCoord(x: baseCoord.x + dx, y: baseCoord.y + dy, z: baseCoord.z + dz)
+                    }
+                }
+            }
+            let targetCoord = candidateCoords
+                .filter { blocks[$0] != nil }
+                .min { lhs, rhs in
+                    func score(_ c: BlockCoord) -> Float {
+                        let cx = Float(c.x) + 0.5 - inward.x
+                        let cy = Float(c.y) + 0.5 - inward.y
+                        let cz = Float(c.z) + 0.5 - inward.z
+                        return cx * cx + cy * cy + cz * cz
+                    }
+                    return score(lhs) < score(rhs)
+                }
+            if let targetCoord {
+                highlightNode.position = targetCoord.scnVector
+                highlightNode.isHidden = false
+                hitCoordAndNormal = (targetCoord, hit.worldNormal)
+            } else {
+                highlightNode.isHidden = true
+            }
 
-            if let hitType = blocks[targetCoord] {
+            if let targetCoord, let hitType = blocks[targetCoord] {
                 if hitType == .water && selectedTool == .fishingRod {
                     castFishingRod(at: targetCoord)
                     return
