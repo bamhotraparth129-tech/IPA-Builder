@@ -139,7 +139,7 @@ bool emitsLight(BlockId id) {
                       BlockId::RedstoneDust, BlockId::Furnace, BlockId::RedstoneLamp});
 }
 bool isChunkMeshBlock(BlockId id, int y) {
-    return y >= 0 && y <= 11 && id != BlockId::Air && !isTranslucent(id) &&
+    return y >= -64 && y <= 315 && id != BlockId::Air && !isTranslucent(id) &&
            id != BlockId::Door && id != BlockId::Bed;
 }
 double miningHardness(BlockId id) {
@@ -229,57 +229,60 @@ int terrainHeight(int x, int z, Biome biome) {
                             std::sin((fx + fz) * 0.11) * 1.2;
     double rawD = 0;
     switch (biome) {
-        case Biome::Ocean:     rawD = std::round(1.5 + baseWave * 0.28); break;
-        case Biome::Beach:     rawD = std::round(2.2 + baseWave * 0.24); break;
-        case Biome::Swamp:     rawD = std::round(2.5 + baseWave * 0.22); break;
-        case Biome::Taiga:     rawD = std::round(4.4 + baseWave * 1.05); break;
-        case Biome::Jungle:    rawD = std::round(4.6 + baseWave * 1.15); break;
-        case Biome::Plains:    rawD = std::round(3.6 + baseWave * 0.75); break;
-        case Biome::Desert:    rawD = std::round(3.4 + std::sin(fx * 0.28 + fz * 0.14) * 1.3); break;
-        case Biome::Forest:    rawD = std::round(4.2 + baseWave); break;
-        case Biome::Highlands: rawD = std::round(5.0 + std::abs(std::cos(fx * 0.19) * std::sin(fz * 0.19)) * 4.5 + baseWave * 0.6); break;
-        case Biome::Hell:      rawD = std::round(4.0 + std::abs(std::sin(fx * 0.27 - fz * 0.19)) * 3.8 + baseWave * 0.7); break;
-        case Biome::Endgame:   rawD = std::round(4.5 + std::cos(fx * 0.17) * std::cos(fz * 0.17) * 2.5); break;
+        case Biome::Ocean:     rawD = std::round(64.0 + baseWave * 0.28); break;
+        case Biome::Beach:     rawD = std::round(65.0 + baseWave * 0.24); break;
+        case Biome::Swamp:     rawD = std::round(65.0 + baseWave * 0.22); break;
+        case Biome::Taiga:     rawD = std::round(68.0 + baseWave * 1.05); break;
+        case Biome::Jungle:    rawD = std::round(69.0 + baseWave * 1.15); break;
+        case Biome::Plains:    rawD = std::round(67.0 + baseWave * 0.75); break;
+        case Biome::Desert:    rawD = std::round(66.0 + std::sin(fx * 0.028 + fz * 0.014) * 2.3); break;
+        case Biome::Forest:    rawD = std::round(68.0 + baseWave); break;
+        case Biome::Highlands: rawD = std::round(70.0 + std::abs(std::cos(fx * 0.019) * std::sin(fz * 0.019)) * 5.0 + baseWave * 0.6); break;
+        case Biome::Hell:      rawD = std::round(67.0 + std::abs(std::sin(fx * 0.027 - fz * 0.019)) * 3.8 + baseWave * 0.7); break;
+        case Biome::Endgame:   rawD = std::round(67.0 + std::cos(fx * 0.017) * std::cos(fz * 0.017) * 2.5); break;
     }
     const int raw = static_cast<int>(rawD);
-    return std::max(1, std::min(10, raw));
+    return std::max(61, std::min(78, raw));
 }
 
 bool isCavePocket(int x, int y, int z, int surfaceHeight) {
-    if (!(y > 0 && y < surfaceHeight - 1)) return false;
-    const double wave = std::sin(x * 0.45 + y * 0.6) * std::cos(z * 0.45 - y * 0.4);
-    const double tunnel = std::sin(x * 0.19 + z * 0.13) * std::cos(z * 0.17 - y * 0.31);
-    const double branch = std::cos(x * 0.11 - y * 0.24) * std::sin(z * 0.16 + y * 0.20);
-    return wave > 0.76 || (tunnel > 0.91 && branch > -0.05 && y < surfaceHeight - 2);
+    if (y <= -60 || y >= surfaceHeight - 3) return false;
+    // Multi-scale 3D density field creates connected caverns and winding tunnels.
+    const double broad = std::sin(x * 0.055 + y * 0.041) * std::cos(z * 0.052 - y * 0.037);
+    const double tunnelA = std::sin(x * 0.105 + z * 0.071 + std::sin(y * 0.045) * 1.8);
+    const double tunnelB = std::cos(z * 0.097 - y * 0.083 + std::cos(x * 0.039) * 1.5);
+    const double branch = std::sin((x + z) * 0.061 - y * 0.052);
+    const bool cavern = broad > 0.69 && tunnelA > -0.18;
+    const bool windingTunnel = (std::abs(tunnelA) < 0.105 && tunnelB > -0.30) ||
+                               (std::abs(tunnelB) < 0.095 && branch > -0.22);
+    return cavern || windingTunnel;
 }
 
 namespace {
 BlockId oreForCoordinateSeeded(int x, int y, int z, int salt) {
-    const int cellX = x >> 2, cellY = y >> 1, cellZ = z >> 2;
-    const int veinHash = wrand3Seeded(cellX, cellY, cellZ, salt);
-    const int localX = x & 3, localZ = z & 3, localY = y & 1;
-    const bool veinShape = (localX + localZ + localY + (veinHash % 3)) % 5 != 0;
-    if (veinShape) {
-        if (y <= 2 && veinHash < 5) return BlockId::DiamondOre;
-        if (y <= 3 && veinHash >= 5 && veinHash < 12) return BlockId::RedstoneOre;
-        if (y <= 4 && veinHash >= 12 && veinHash < 22) return BlockId::GoldOre;
-        if (y <= 6 && veinHash >= 22 && veinHash < 38) return BlockId::IronOre;
-        if (veinHash >= 38 && veinHash < 55) return BlockId::CoalOre;
-        if (y <= 2 && veinHash == 56) return BlockId::EmeraldOre;
-    }
     const int h = wrand3Seeded(x, y, z, salt);
-    if (y <= 2) {
-        if (h < 2) return BlockId::EmeraldOre;
-        if (h < 5) return BlockId::DiamondOre;
-        if (h < 11) return BlockId::GoldOre;
-        if (h < 19) return BlockId::RedstoneOre;
-    }
-    if (y <= 4 && h < 10) return BlockId::IronOre;
-    if (h < 17) return BlockId::CoalOre;
+    const int cellX = x >> 2, cellY = y >> 1, cellZ = z >> 2;
+    const int vein = wrand3Seeded(cellX, cellY, cellZ, salt);
+    const int shape = (x & 3) + (z & 3) + (y & 1) + vein % 3;
+    if (shape % 5 == 0) return BlockId::Stone;
+    // Distinct depth bands (world surface is around Y=67).
+    if (y >= 25 && y <= 90 && vein < 24) return BlockId::CoalOre;
+    if (y >= -18 && y <= 75 && vein >= 24 && vein < 43) return BlockId::IronOre;
+    if (y >= -35 && y <= 38 && vein >= 43 && vein < 53) return BlockId::GoldOre;
+    if (y >= -58 && y <= -18 && vein >= 53 && vein < 66) return BlockId::RedstoneOre;
+    if (y >= -64 && y <= -38 && vein >= 66 && vein < 74) return BlockId::DiamondOre;
+    if (y >= -64 && y <= -30 && vein == 74) return BlockId::EmeraldOre;
+    // Small coordinate-based fallback veins prevent overly empty bands.
+    if (y >= -64 && y <= -42 && h < 3) return BlockId::DiamondOre;
+    if (y >= -35 && y <= 10 && h < 4) return BlockId::GoldOre;
+    if (y >= -12 && y <= 45 && h < 6) return BlockId::IronOre;
+    if (y >= 15 && h < 8) return BlockId::CoalOre;
     return BlockId::Stone;
 }
 BlockId blockTypeForSeeded(Biome biome, Dimension dim, int x, int y, int z, int surfaceHeight, int salt) {
-    if (y == 0) return BlockId::Bedrock;
+    if (y < -64 || y > 315) return BlockId::Air;
+    if (y == -64) return BlockId::Bedrock;
+    if (y >= -63 && y <= -60) { const int bh = std::abs(wrand3Seeded(x, y, z, salt)); if (bh % (y + 66) == 0) return BlockId::Bedrock; }
     if (dim == Dimension::Hell) {
         const int h = wrand3Seeded(x, y, z, salt);
         if (y == 1) return BlockId::Magma;
@@ -341,7 +344,9 @@ BlockId terrainBlockAt(int x, int y, int z, Dimension dim) {
     return terrainBlockAt(x, y, z, dim, 0, 0, 0);
 }
 BlockId terrainBlockAt(int x, int y, int z, Dimension dim, int offX, int offZ, int oreSalt) {
-    if (y < 0) return BlockId::Bedrock;
+    if (y < -64 || y > 315) return BlockId::Air;
+    const int bedrockHash = std::abs(wrapMul(x + offX, 73856093) ^ wrapMul(y, 19349663) ^ wrapMul(z + offZ, 83492791));
+    if (y == -64 || (y >= -63 && y <= -60 && bedrockHash % (y + 66) == 0)) return BlockId::Bedrock;
     const Biome biome = biomeAt(x, z, dim);
     const int h = terrainHeight(x + offX, z + offZ, biome);
     if (y > h) {
@@ -349,7 +354,7 @@ BlockId terrainBlockAt(int x, int y, int z, Dimension dim, int offX, int offZ, i
         if (dim == Dimension::Overworld && biome == Biome::Ocean && h <= 2) {
             const int oceanHash = std::abs(wrapMul(x + offX, 73856093) ^ wrapMul(z + offZ, 19349663));
             const int waterDepth = 4 + oceanHash % 3;
-            if (y >= 3 && y <= 3 + waterDepth) return BlockId::Water;
+            if (y >= h + 1 && y <= h + waterDepth) return BlockId::Water;
         }
         return BlockId::Air;
     }
@@ -406,8 +411,10 @@ BlockId Engine::storedBlockAt(int x, int y, int z) const {
     return it == blocks_.end() ? BlockId::Air : it->second;
 }
 BlockId Engine::blockAt(int x, int y, int z) const {
-    const auto it = blocks_.find(Coord{x, y, z});
+    const Coord c{x, y, z};
+    const auto it = blocks_.find(c);
     if (it != blocks_.end()) return it->second;
+    if (modified_.find(c) != modified_.end()) return BlockId::Air;
     // Ungenerated area: deterministic terrain only (structures appear once
     // their owning chunk has been generated and applied).
     return terrainBlockAt(x, y, z, dimension_, seedOffX_, seedOffZ_, seedSalt_);
@@ -469,7 +476,7 @@ std::vector<Edit> Engine::modifiedEdits() const {
 }
 
 int Engine::highestSolidY(int x, int z) const {
-    for (int y = 20; y >= 0; --y) {
+    for (int y = 315; y >= -64; --y) {
         const BlockId b = blockAt(x, y, z);
         if (b != BlockId::Air && !isPassable(b)) return y;
     }
@@ -497,10 +504,10 @@ Coord Engine::safeSpawnCoord(int targetX, int targetY, int targetZ, bool hasCust
         for (int i = 0; i < 5; ++i) {
             for (int dy = -1; dy <= 1; ++dy) {
                 const int cx = targetX + dx[i], cy = targetY + dy, cz = targetZ + dz[i];
-                if (cy >= 0 && isClearHeadroom(cx, cy, cz)) return Coord{cx, cy, cz};
+                if (cy >= -64 && cy <= 315 && isClearHeadroom(cx, cy, cz)) return Coord{cx, cy, cz};
             }
         }
-        for (int y = 20; y >= 0; --y) {
+        for (int y = 315; y >= -64; --y) {
             if (isClearHeadroom(targetX, y, targetZ)) return Coord{targetX, y, targetZ};
         }
         return Coord{targetX, highestSolidY(targetX, targetZ), targetZ};
@@ -528,13 +535,13 @@ Coord Engine::safeSpawnCoord(int targetX, int targetY, int targetZ, bool hasCust
     }
     for (const auto& off : offsets) {
         const int cx = targetX + off.first, cz = targetZ + off.second;
-        for (int y = 18; y >= 0; --y) {
+        for (int y = 315; y >= -64; --y) {
             if (isClearHeadroom(cx, y, cz)) return Coord{cx, y, cz};
         }
     }
     // Pure ocean fallback: spawn at water surface instead of the ocean floor.
     int surfaceY = highestSolidY(targetX, targetZ);
-    for (int y = 20; y >= 0; --y) {
+    for (int y = 315; y >= -64; --y) {
         if (blockAt(targetX, y, targetZ) != BlockId::Air) { surfaceY = y; break; }
     }
     return Coord{targetX, surfaceY, targetZ};
@@ -563,17 +570,17 @@ struct GenBuilder {
     bool modified(int x, int y, int z) const { return eng->isPlayerModified(x, y, z); }
     // Terrain/forced placement (Swift setGeneratedBlock: y>0, not modified).
     void put(int x, int y, int z, BlockId id) {
-        if (y <= 0 || modified(x, y, z)) return;
+        if (y < -64 || y > 315 || modified(x, y, z)) return;
         local[Coord{x, y, z}] = id;
     }
     // Structure placement used by the Swift place* helpers (markModified:false):
     // overwrites generated cells, never player-modified cells.
     void place(int x, int y, int z, BlockId id) {
-        if (modified(x, y, z)) return;
+        if (y < -64 || y > 315 || modified(x, y, z)) return;
         local[Coord{x, y, z}] = id;
     }
     void placeIfFreeOrWater(int x, int y, int z, BlockId id) {
-        if (modified(x, y, z)) return;
+        if (y < -64 || y > 315 || modified(x, y, z)) return;
         const BlockId cur = at(x, y, z);
         if (cur == BlockId::Air || cur == BlockId::Water) local[Coord{x, y, z}] = id;
     }
@@ -585,7 +592,7 @@ struct GenBuilder {
         for (int x = x0; x <= x1; ++x)
             for (int y = y0; y <= y1; ++y)
                 for (int z = z0; z <= z1; ++z) {
-                    if (y <= 0 || modified(x, y, z)) continue;
+                    if (y < -64 || y > 315 || modified(x, y, z)) continue;
                     local[Coord{x, y, z}] = BlockId::Air;
                 }
     }
@@ -686,36 +693,37 @@ void placeEndPillar(GenBuilder& g, int bx, int by, int bz) {
 void placeAbandonedMineshaft(GenBuilder& g, int cx, int cz, int seed) {
     (void)seed;
     const int x0 = cx - 3, z0 = cz - 3;
-    g.clearVolume(x0, x0+6, 2, 5, z0, z0+6);
+    const int baseY = -18 - (std::abs(seed) % 12);
+    g.clearVolume(x0, x0+6, baseY, baseY+4, z0, z0+6);
     for (int dx = 0; dx <= 6; ++dx)
         for (int dz = 0; dz <= 6; ++dz) {
-            g.put(x0+dx, 1, z0+dz, BlockId::Cobblestone);
+            g.put(x0+dx, baseY-1, z0+dz, BlockId::Cobblestone);
             if (dx == 0 || dx == 6 || dz == 0 || dz == 6)
-                for (int dy = 2; dy <= 4; ++dy) {
-                    if (dy == 2 || dy == 4 || dx == 0 || dx == 6)
-                        g.put(x0+dx, dy, z0+dz, BlockId::Planks);
+                for (int dy = 0; dy <= 2; ++dy) {
+                    if (dy == 0 || dy == 2 || dx == 0 || dx == 6)
+                        g.put(x0+dx, baseY+dy, z0+dz, BlockId::Planks);
                 }
         }
     for (int dx : {0, 6})
         for (int dz : {0, 6})
-            for (int dy = 2; dy <= 5; ++dy) g.put(x0+dx, dy, z0+dz, BlockId::Wood);
-    g.put(cx, 2, cz, BlockId::Chest);
-    g.put(cx-2, 2, cz, BlockId::Torch);
-    g.put(cx+2, 2, cz, BlockId::Torch);
-    if (seed % 2 == 0) g.put(cx, 2, cz+2, BlockId::Furnace);
+            for (int dy = 0; dy <= 3; ++dy) g.put(x0+dx, baseY+dy, z0+dz, BlockId::Wood);
+    g.put(cx, baseY, cz, BlockId::Chest);
+    g.put(cx-2, baseY, cz, BlockId::Torch);
+    g.put(cx+2, baseY, cz, BlockId::Torch);
+    if (seed % 2 == 0) g.put(cx, baseY, cz+2, BlockId::Furnace);
 }
 
 void placeAmethystGeode(GenBuilder& g, int cx, int cz, int seed, int surfaceY) {
     // Geodes must be underground, with a substantial roof of terrain above them.
     if (surfaceY < 12) return;
-    const int centerY = surfaceY - 8 - (seed % 3);
+    const int centerY = -10 - (std::abs(seed) % 18);
     for (int dx = -3; dx <= 3; ++dx)
         for (int dy = -3; dy <= 3; ++dy)
             for (int dz = -3; dz <= 3; ++dz) {
                 const int dist = dx*dx + dy*dy + dz*dz;
                 if (dist > 9) continue;
                 const int x = cx+dx, y = centerY+dy, z = cz+dz;
-                if (y <= 0 || g.modified(x, y, z)) continue;
+                if (y < -64 || y > 315 || g.modified(x, y, z)) continue;
                 if (dist >= 5) g.put(x, y, z, BlockId::Amethyst);
                 else g.clear(x, y, z);
             }
@@ -725,21 +733,22 @@ void placeAmethystGeode(GenBuilder& g, int cx, int cz, int seed, int surfaceY) {
 
 void placeDungeon(GenBuilder& g, int cx, int cz, int seed) {
     const int x0 = cx - 2, z0 = cz - 2;
-    g.clearVolume(x0, x0+4, 2, 5, z0, z0+4);
+    const int baseY = -12 - (std::abs(seed) % 17);
+    g.clearVolume(x0, x0+4, baseY, baseY+3, z0, z0+4);
     for (int dx = 0; dx <= 4; ++dx)
         for (int dz = 0; dz <= 4; ++dz) {
-            g.put(x0+dx, 1, z0+dz, BlockId::StoneBricks);
+            g.put(x0+dx, baseY-1, z0+dz, BlockId::StoneBricks);
             if (dx == 0 || dx == 4 || dz == 0 || dz == 4)
-                for (int y = 2; y <= 4; ++y) {
+                for (int y = baseY; y <= baseY+2; ++y) {
                     const BlockId wall =
                         (seed + dx*7 + dz*11 + y) % 4 == 0 ? BlockId::MossyCobble : BlockId::Cobblestone;
                     g.put(x0+dx, y, z0+dz, wall);
                 }
         }
-    g.put(cx, 2, cz, BlockId::RedstoneLamp);
-    g.put(cx-1, 2, cz+1, BlockId::Chest);
-    if (seed % 2 == 0) g.put(cx+1, 2, cz-1, BlockId::Chest);
-    g.put(cx, 3, z0, BlockId::Torch);
+    g.put(cx, baseY, cz, BlockId::RedstoneLamp);
+    g.put(cx-1, baseY, cz+1, BlockId::Chest);
+    if (seed % 2 == 0) g.put(cx+1, baseY, cz-1, BlockId::Chest);
+    g.put(cx, baseY+1, z0, BlockId::Torch);
 }
 
 void placeRuinedPortal(GenBuilder& g, int cx, int baseY, int cz, int seed) {
@@ -778,7 +787,7 @@ void placeJungleShrine(GenBuilder& g, int cx, int baseY, int cz, int seed) {
 }
 
 void placeUndergroundFossil(GenBuilder& g, int cx, int cz, int seed) {
-    const int y = 2;
+    const int y = -20 - (std::abs(seed) % 10);
     for (int segment = 0; segment <= 5; ++segment) {
         const int offset = segment - 2;
         const int x = cx + offset, yy = y + (segment % 2), zz = cz + ((segment % 3) - 1);
@@ -933,17 +942,16 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
         for (int z = minZ; z < minZ + kChunkSize; ++z) {
             const Biome biome = biomeAt(x, z, dim);
             const int height = terrainHeight(x + seedOffX_, z + seedOffZ_, biome);
-            for (int y = 0; y <= height; ++y) {
+            for (int y = -64; y <= height; ++y) {
                 if (isPlayerModified(x, y, z)) continue;
                 if (isCavePocket(x + seedOffX_, y, z + seedOffZ_, height)) continue;
                 const BlockId b = blockTypeForSeeded(biome, dim, x + seedOffX_, y, z + seedOffZ_, height, seedSalt_);
-                if (y > 0) g.local[Coord{x, y, z}] = b;
-                else if (!isPlayerModified(x, y, z)) g.local[Coord{x, y, z}] = b;  // bedrock y=0
+                if (!isPlayerModified(x, y, z)) g.local[Coord{x, y, z}] = b;
             }
-            if (dim == Dimension::Overworld && biome == Biome::Ocean && height <= 2) {
+            if (dim == Dimension::Overworld && biome == Biome::Ocean && height <= 65) {
                 const int oceanHash = std::abs(wrapMul(x + seedOffX_, 73856093) ^ wrapMul(z + seedOffZ_, 19349663));
                 const int waterDepth = 4 + oceanHash % 3;
-                for (int wy = 3; wy <= 3 + waterDepth; ++wy) {
+                for (int wy = height + 1; wy <= height + waterDepth; ++wy) {
                     const Coord c{x, wy, z};
                     if (blocks_.find(c) == blocks_.end() && !isPlayerModified(x, wy, z))
                         g.local[c] = BlockId::Water;
@@ -985,7 +993,7 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
                     case Biome::Ocean:
                         break;
                 }
-                if (biome == Biome::Ocean && height <= 2) {
+                if (biome == Biome::Ocean && height <= 65) {
                     const int localX = ((x % kChunkSize) + kChunkSize) % kChunkSize;
                     const int localZ = ((z % kChunkSize) + kChunkSize) % kChunkSize;
                     if (localX >= 2 && localX <= 4 && localZ >= 2 && localZ <= 4) {
@@ -1007,7 +1015,7 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
         const int centerZ = minZ + 8;
         const Biome structureBiome = biomeAt(centerX, centerZ, Dimension::Overworld);
         auto groundAt = [&](int gx, int gz) {
-            for (int y = 20; y >= 0; --y) {
+            for (int y = 315; y >= -64; --y) {
                 const BlockId b = g.at(gx, y, gz);
                 if (b != BlockId::Air && !isPassable(b)) return y;
             }
@@ -1081,16 +1089,16 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
         const int mineshaftRoll = std::abs(wrapMul(structureSeed, 47) ^ 0x2468AD);
         const int fossilRoll = std::abs(wrapMul(structureSeed, 59) ^ 0x5A17C3);
         const int templeRoll = std::abs(wrapMul(structureSeed, 71) ^ 0x71C9E5);
-        if (dungeonRoll % 10 == 0) placeDungeon(g, centerX, centerZ, structureSeed);
-        if (mineshaftRoll % 15 == 0) placeAbandonedMineshaft(g, centerX, centerZ, structureSeed);
-        if (fossilRoll % 10 == 0) placeUndergroundFossil(g, centerX, centerZ, structureSeed);
+        if (dungeonRoll % 14 == 0) placeDungeon(g, centerX, centerZ, structureSeed);
+        if (mineshaftRoll % 20 == 0) placeAbandonedMineshaft(g, centerX, centerZ, structureSeed);
+        if (fossilRoll % 14 == 0) placeUndergroundFossil(g, centerX, centerZ, structureSeed);
         if (structureBiome == Biome::Jungle && templeRoll % 20 == 0)
             placeJungleTemple(g, centerX - 2, groundAt(centerX, centerZ) + 1, centerZ - 2);
     }
 
     if (cx == 0 && cz == 0) {
         int portalGround = 1;
-        for (int y = 20; y >= 0; --y) {
+        for (int y = 315; y >= -64; --y) {
             const BlockId b = g.at(2, y, 4);
             if (b != BlockId::Air && !isPassable(b)) { portalGround = y; break; }
         }
@@ -1157,7 +1165,7 @@ ChunkMesh Engine::buildChunkMesh(int cx, int cz) const {
     };
 
     const int minX = cx * kChunkSize, minZ = cz * kChunkSize;
-    for (int y = 0; y < kWorldHeight; ++y)
+    for (int y = -64; y <= 315; ++y)
         for (int z = minZ; z < minZ + kChunkSize; ++z)
             for (int x = minX; x < minX + kChunkSize; ++x) {
                 const BlockId id = blockAt(x, y, z);
@@ -1630,7 +1638,7 @@ std::vector<Coord> Engine::tntCells(Coord center) const {
             for (int dz = -1; dz <= 1; ++dz) {
                 const Coord c{center.x + dx, center.y + dy, center.z + dz};
                 const BlockId b = blockAt(c.x, c.y, c.z);
-                if (c.y > 0 && b != BlockId::Air && b != BlockId::Bedrock) out.push_back(c);
+                if (c.y > -64 && b != BlockId::Air && b != BlockId::Bedrock) out.push_back(c);
             }
     return out;
 }

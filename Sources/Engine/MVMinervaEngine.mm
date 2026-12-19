@@ -203,6 +203,11 @@ NSString* EventTypeName(MobEvent::Type t) {
 - (NSInteger)blockIdForName:(NSString *)name {
     return static_cast<NSInteger>(blockIdFromName(name.UTF8String ?: ""));
 }
+- (NSString *)blockNameAtX:(NSInteger)x y:(NSInteger)y z:(NSInteger)z {
+    std::lock_guard<std::mutex> lock(_mutex);
+    const BlockId id = _engine.blockAt(static_cast<int>(x), static_cast<int>(y), static_cast<int>(z));
+    return [NSString stringWithUTF8String:blockName(id)];
+}
 - (NSString *)nameForBlockId:(NSInteger)blockId {
     if (blockId < 0 || blockId > kBlockCount) return @"";
     return [NSString stringWithUTF8String:blockName(static_cast<BlockId>(blockId))];

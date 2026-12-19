@@ -47,6 +47,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)applyLocalEditX:(NSInteger)x y:(NSInteger)y z:(NSInteger)z typeName:(NSString *)typeName NS_SWIFT_NAME(applyLocalEdit(x:y:z:typeName:));
 
 - (NSInteger)blockIdForName:(NSString *)name NS_SWIFT_NAME(blockId(forName:));
+- (NSString *)blockNameAtX:(NSInteger)x y:(NSInteger)y z:(NSInteger)z NS_SWIFT_NAME(blockName(atX:y:z:));
 - (NSString *)nameForBlockId:(NSInteger)blockId NS_SWIFT_NAME(name(forBlockId:));
 - (NSInteger)highestSolidYAtX:(NSInteger)x z:(NSInteger)z NS_SWIFT_NAME(highestSolidY(atX:z:));
 - (NSDictionary<NSString *, NSNumber *> *)safeSpawnFromX:(NSInteger)x y:(NSInteger)y z:(NSInteger)z hasCustom:(BOOL)hasCustom NS_SWIFT_NAME(safeSpawn(fromX:y:z:hasCustom:));
