@@ -1255,6 +1255,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     func canCraft(_ recipe: CraftRecipe) -> Bool {
+        if gameMode == .creative { return true }
         for (reqType, reqCount) in recipe.ingredients where count(for: reqType) < reqCount {
             return false
         }
@@ -1266,8 +1267,10 @@ final class VoxelWorldController: NSObject, ObservableObject {
             statusMessage = "Missing ingredients for \(recipe.title)"
             return
         }
-        for (reqType, reqCount) in recipe.ingredients {
-            inventory[reqType] = max(0, count(for: reqType) - reqCount)
+        if gameMode == .survival {
+            for (reqType, reqCount) in recipe.ingredients {
+                inventory[reqType] = max(0, count(for: reqType) - reqCount)
+            }
         }
         if let food = recipe.foodOutput, recipe.foodCount > 0 {
             foodInventory[food] = foodCount(for: food) + recipe.foodCount

@@ -295,7 +295,7 @@ struct InventorySheetView: View {
                                             ZStack {
                                                 Rectangle().fill(Color(red: 0.54, green: 0.54, blue: 0.54))
                                                 if let block = personalCraftGrid[index] {
-                                                    Image(uiImage: block.previewImage).interpolation(.none).resizable().scaledToFit().padding(3)
+                                                    Image(uiImage: block.previewImage).interpolation(.none).resizable().scaledToFit().padding(7)
                                                 }
                                             }
                                             .frame(width: slot * 0.68, height: slot * 0.68)
@@ -322,7 +322,7 @@ struct InventorySheetView: View {
                                         Rectangle().fill(Color(red: 0.54, green: 0.54, blue: 0.54))
                                         if let recipe = CraftCatalog.all.first(where: { ClassicCraftingPatterns.matches([personalCraftGrid[0], personalCraftGrid[1], nil, personalCraftGrid[2], personalCraftGrid[3], nil, nil, nil, nil], recipe: $0) }) {
                                             Image(uiImage: recipe.foodOutput?.previewImage ?? recipe.output.previewImage)
-                                                .interpolation(.none).resizable().scaledToFit().padding(4)
+                                                .interpolation(.none).resizable().scaledToFit().padding(8)
                                         }
                                     }
                                     .frame(width: slot * 0.85, height: slot * 0.85)
@@ -497,7 +497,7 @@ struct MinecraftSlotTile: View {
                     .interpolation(.none)
                     .resizable()
                     .scaledToFit()
-                    .padding(6)
+                    .padding(10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .opacity((showQuantity && quantity <= 0) ? 0.35 : 1.0)
             }
@@ -583,8 +583,8 @@ private enum ClassicCraftingPatterns {
         case "furnace_block": return [.cobblestone,.cobblestone,.cobblestone,.cobblestone,e,.cobblestone,.cobblestone,.cobblestone,.cobblestone]
         case "bed_block": return [.wool,.wool,e,.planks,.planks,e,e,e,e]
         case "crop_seeds": return [e,.leaves,e,e,.dirt,e,e,e,e]
-        case "door_block": return [.planks,.planks,e,.planks,e,e,.planks,e,e]
-        case "chest_block": return [.planks,.planks,e,.planks,e,e,.planks,e,e]
+        case "door_block": return [.planks,.planks,e,.planks,.planks,e,.planks,.planks,e]
+        case "chest_block": return [.planks,.planks,.planks,.planks,e,.planks,.planks,.planks,.planks]
         case "torches": return [e,.coalOre,e,e,.planks,e,e,e,e]
         case "soul_torches": return [e,.soulSand,e,e,.planks,e,e,e,e]
         case "stone_bricks": return [e,e,e,.stone,.stone,e,e,e,e]
@@ -595,21 +595,13 @@ private enum ClassicCraftingPatterns {
         case "lever_switch": return [e,.cobblestone,e,e,.planks,e,e,e,e]
         case "pressure_plate": return [e,e,e,.planks,.planks,e,e,e,e]
         case "redstone_repeater": return [e,.torch,e,.stone,.redstoneDust,.stone,e,e,e]
-        case "redstone_lamp": return [e,.glowstone,e,.redstoneDust,e,e,e,e,e]
-        case "redstone_button": return [e,e,e,.stone,.stone,e,.redstoneDust,e,e]
-        case "piston_mech": return [.planks,e,e,.cobblestone,.redstoneDust,e,.cobblestone,e,e]
-        case "portal_core": return [.obsidian,.obsidian,.obsidian,.obsidian,.endCrystal,e,e,e,e]
+        case "redstone_lamp": return [e,.glowstone,e,e,.redstoneDust,e,e,e,e]
+        case "redstone_button": return [e,e,e,.stone,.stone,e,e,.redstoneDust,e]
+        case "piston_mech": return [e,.planks,e,.cobblestone,.redstoneDust,.cobblestone,e,e,e]
+        case "portal_core": return [.obsidian,e,.obsidian,e,.endCrystal,e,.obsidian,e,.obsidian]
         case "bread_food": return [e,e,e,.leaves,.leaves,e,e,e,e]
         case "mutton_food": return [e,.wool,e,e,.coalOre,e,e,e,e]
-        default:
-            // Every catalog recipe has a deterministic shaped fallback. Ingredient order
-            // follows the recipe definition and each required unit occupies one slot.
-            var cells = Array<BlockType?>(repeating: nil, count: 9)
-            var index = 0
-            for (type, amount) in recipe.ingredients {
-                for _ in 0..<amount where index < 9 { cells[index] = type; index += 1 }
-            }
-            return cells
+        default: return Array(repeating: nil, count: 9)
         }
     }
 
@@ -680,7 +672,7 @@ struct CraftingSheetView: View {
                                     Rectangle().fill(slotColor)
                                     if let recipe = matchedRecipe {
                                         Image(uiImage: recipe.foodOutput?.previewImage ?? recipe.output.previewImage)
-                                            .interpolation(.none).resizable().scaledToFit().padding(5)
+                                            .interpolation(.none).resizable().scaledToFit().padding(9)
                                     }
                                 }
                                 .frame(width: slot * 1.35, height: slot * 1.35)
@@ -768,7 +760,7 @@ struct CraftingSheetView: View {
     private func classicItemSlot(_ item: HotbarItem, count: Int, size: CGFloat) -> some View {
         ZStack(alignment: .bottomTrailing) {
             Rectangle().fill(slotColor)
-            Image(uiImage: item.previewImage).interpolation(.none).resizable().scaledToFit().padding(4)
+            Image(uiImage: item.previewImage).interpolation(.none).resizable().scaledToFit().padding(9)
             if world.gameMode == .survival {
                 Text("\(count)").font(.system(size: 9, weight: .bold, design: .monospaced))
                     .foregroundStyle(.white).shadow(color: .black, radius: 1).padding(2)
