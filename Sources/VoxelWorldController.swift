@@ -228,6 +228,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
     private var oxygenTickTimer: Float = 0.0
     private var staminaRecoveryDelay: Float = 0.0
     private var weatherTimer: Float = 0.0
+    private var weatherChangeInterval: Float = Float.random(in: 1800.0...3600.0)
     private var netSyncTimer: Float = 0.0
     private var yaw: Float = 0.0
     private var pitch: Float = -0.15
@@ -1448,9 +1449,8 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     func cycleWeather() {
-        let all = WeatherKind.allCases
-        let idx = all.firstIndex(of: weather) ?? 0
-        weather = all[(idx + 1) % all.count]
+        let alternatives = WeatherKind.allCases.filter { $0 != weather }
+        if let nextWeather = alternatives.randomElement() { weather = nextWeather }
         for n in weatherNodes {
             n.isHidden = (weather == .clear || activeDimension != .overworld)
             n.scale = (weather == .snowstorm) ? SCNVector3(2.4, 0.7, 2.4) : SCNVector3(1.0, 1.0, 1.0)
@@ -4900,13 +4900,21 @@ final class VoxelWorldController: NSObject, ObservableObject {
         var toggledCycleNight: Bool?
         if isAutoCycleEnabled && activeDimension == .overworld {
             dayClockTimer += dt
-            if dayClockTimer >= 35.0 { dayClockTimer = 0; toggledCycleNight = !isNightMode }
+            // 6.5 minutes per phase: 13 minutes for a complete day/night cycle.
+            if dayClockTimer >= 390.0 { dayClockTimer = 0; toggledCycleNight = !isNightMode }
         }
 
-        weatherTimer += dt
-        let nextWeatherCycle = (weatherTimer >= 45.0)
-        if isWeatherCycleEnabled && nextWeatherCycle { weatherTimer = 0 }
-        if !isWeatherCycleEnabled { weatherTimer = 0 }
+        if isWeatherCycleEnabled {
+            weatherTimer += dt
+        } else {
+            weatherTimer = 0
+        }
+        // Weather remains unchanged for at least 30 minutes; subsequent intervals are random.
+        let nextWeatherCycle = isWeatherCycleEnabled && weatherTimer >= weatherChangeInterval
+        if nextWeatherCycle {
+            weatherTimer = 0
+            weatherChangeInterval = Float.random(in: 1800.0...3600.0)
+        }
 
         let targetNight: Float = isNightMode ? 1.0 : 0.0
         let shouldUpdateSky = abs(nightProgress - targetNight) > 0.001
@@ -5676,7 +5684,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
                 if selectedTool == .fishingRod { statusMessage = "Aim at a water block to fish" }
                 return
             }
-            if targetCoord.y > 0, let removedType = blocks[targetCoord] {
+            if let removedType = blocks[targetCoord] {
                 if removedType == .bedrock || !removedType.miningHardness.isFinite {
                     statusMessage = "This block cannot be mined"
                     miningProgress = 0
@@ -5740,7 +5748,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
                 haptic.impactOccurred()
                 statusMessage = "Mined \(removedType.rawValue) • Tool: \(toolDurability)/\(toolTier.maxDurability)"
             } else {
-                statusMessage = "Cannot break bedrock"
+                statusMessage = "No block targeted"
                 miningProgress = 0
                 miningTarget = nil
             }
