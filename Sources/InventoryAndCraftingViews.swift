@@ -760,7 +760,7 @@ struct CraftingSheetView: View {
     private func classicItemSlot(_ item: HotbarItem, count: Int, size: CGFloat) -> some View {
         ZStack(alignment: .bottomTrailing) {
             Rectangle().fill(slotColor)
-            Image(uiImage: item.previewImage).interpolation(.none).resizable().scaledToFit().padding(9)
+            Image(uiImage: item.previewImage).interpolation(.none).resizable().scaledToFit().padding(13)
             if world.gameMode == .survival {
                 Text("\(count)").font(.system(size: 9, weight: .bold, design: .monospaced))
                     .foregroundStyle(.white).shadow(color: .black, radius: 1).padding(2)

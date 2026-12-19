@@ -1531,7 +1531,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
             return
         }
         blocks[coord] = type
-        let isChunkMeshBlock = (0...11).contains(coord.y) && !type.isTranslucent && type != .door && type != .bed
+        let isChunkMeshBlock = (-64...315).contains(coord.y) && !type.isTranslucent && type != .door && type != .bed
         if isChunkMeshBlock {
             if let existing = blockNodes.removeValue(forKey: coord) { existing.removeFromParentNode() }
             if type.emitsLight && type != .redstoneLamp {
@@ -2249,7 +2249,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
 
         for x in minX...maxX {
             for z in minZ...maxZ {
-                for y in 0...11 {
+                for y in -64...315 {
                     let coord = BlockCoord(x: x, y: y, z: z)
                     guard let type = blocks[coord], !type.isTranslucent, type != .door, type != .bed else { continue }
                     let center = SIMD3<Float>(Float(x) + 0.5, Float(y) + 0.5, Float(z) + 0.5)
@@ -2372,7 +2372,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
                 let biome = BiomeType.biomeAt(x: x, z: z, dimension: activeDimension)
                 let height = terrainHeight(x: x, z: z, biome: biome)
 
-                for y in 0...height {
+                for y in -64...height {
                     let coord = BlockCoord(x: x, y: y, z: z)
                     if modifiedCoords.contains(coord) { continue }
                     if isCavePocket(x: x, y: y, z: z, surfaceHeight: height) { continue }
@@ -2380,7 +2380,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
                     setBlockInternal(coord: coord, type: block, markModified: false)
                 }
 
-                if activeDimension == .overworld && biome == .ocean && height <= 2 {
+                if activeDimension == .overworld && biome == .ocean && height <= 65 {
                     // A real water column instead of the old one-block surface puddle.
                     let oceanHash = abs((x &* 73856093) ^ (z &* 19349663))
                     let waterDepth = 4 + oceanHash % 3
@@ -2439,7 +2439,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
                         break
                     }
 
-                    if biome == .ocean && height <= 2 {
+                    if biome == .ocean && height <= 65 {
                         // Keep large structures inside their generating chunk to avoid
                         // neighboring chunks overwriting their hulls during generation.
                         let localX = ((x % chunkSize) + chunkSize) % chunkSize
@@ -2800,7 +2800,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     private func isCavePocket(x: Int, y: Int, z: Int, surfaceHeight: Int) -> Bool {
-        guard y > 0 && y < surfaceHeight - 1 else { return false }
+        guard y > -60 && y < surfaceHeight - 3 else { return false }
         let wave = sin(Float(x) * 0.45 + Float(y) * 0.6) * cos(Float(z) * 0.45 - Float(y) * 0.4)
         let tunnel = sin(Float(x) * 0.19 + Float(z) * 0.13) * cos(Float(z) * 0.17 - Float(y) * 0.31)
         let branch = cos(Float(x) * 0.11 - Float(y) * 0.24) * sin(Float(z) * 0.16 + Float(y) * 0.20)
@@ -2808,11 +2808,12 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     private func blockTypeFor(biome: BiomeType, x: Int, y: Int, z: Int, surfaceHeight: Int) -> BlockType {
-        if y == 0 { return .bedrock }
+        if y == -64 { return .bedrock }
+        if (-63 ... -60).contains(y) && abs((x &* 73856093) ^ (y &* 19349663) ^ (z &* 83492791)) % (y + 66) == 0 { return .bedrock }
         switch activeDimension {
         case .hell:
             let h = abs((x &* 73856093) ^ (y &* 19349663) ^ (z &* 83492791)) % 100
-            if y == 1 { return .magma }
+            if y == -63 { return .magma }
             if y == surfaceHeight {
                 if h < 18 { return .soulSand }
                 if h < 26 { return .magma }
@@ -2893,23 +2894,23 @@ final class VoxelWorldController: NSObject, ObservableObject {
         let baseWave = sin(fx * 0.22) * cos(fz * 0.22) * 1.8 + sin((fx + fz) * 0.11) * 1.2
         let raw: Int
         switch biome {
-        case .ocean: raw = Int(round(1.5 + baseWave * 0.28))
-        case .beach: raw = Int(round(2.2 + baseWave * 0.24))
-        case .swamp: raw = Int(round(2.5 + baseWave * 0.22))
-        case .taiga: raw = Int(round(4.4 + baseWave * 1.05))
-        case .jungle: raw = Int(round(4.6 + baseWave * 1.15))
-        case .plains: raw = Int(round(3.6 + baseWave * 0.75))
-        case .desert: raw = Int(round(3.4 + sin(fx * 0.28 + fz * 0.14) * 1.3))
-        case .forest: raw = Int(round(4.2 + baseWave))
-        case .highlands: raw = Int(round(5.0 + abs(cos(fx * 0.19) * sin(fz * 0.19)) * 4.5 + baseWave * 0.6))
-        case .hell: raw = Int(round(4.0 + abs(sin(fx * 0.27 - fz * 0.19)) * 3.8 + baseWave * 0.7))
-        case .endgame: raw = Int(round(4.5 + cos(fx * 0.17) * cos(fz * 0.17) * 2.5))
+        case .ocean: raw = Int(round(64.0 + baseWave * 0.28))
+        case .beach: raw = Int(round(65.0 + baseWave * 0.24))
+        case .swamp: raw = Int(round(65.0 + baseWave * 0.22))
+        case .taiga: raw = Int(round(68.0 + baseWave * 1.05))
+        case .jungle: raw = Int(round(69.0 + baseWave * 1.15))
+        case .plains: raw = Int(round(67.0 + baseWave * 0.75))
+        case .desert: raw = Int(round(66.0 + sin(fx * 0.028 + fz * 0.014) * 2.3))
+        case .forest: raw = Int(round(68.0 + baseWave))
+        case .highlands: raw = Int(round(70.0 + abs(cos(fx * 0.019) * sin(fz * 0.019)) * 5.0 + baseWave * 0.6))
+        case .hell: raw = Int(round(67.0 + abs(sin(fx * 0.027 - fz * 0.019)) * 3.8 + baseWave * 0.7))
+        case .endgame: raw = Int(round(67.0 + cos(fx * 0.017) * cos(fz * 0.017) * 2.5))
         }
-        return max(1, min(10, raw))
+        return max(61, min(78, raw))
     }
 
     private func setGeneratedBlock(_ coord: BlockCoord, type: BlockType) {
-        guard coord.y > 0, !modifiedCoords.contains(coord) else { return }
+        guard coord.y > -64, coord.y <= 315, !modifiedCoords.contains(coord) else { return }
         setBlockInternal(coord: coord, type: type, markModified: false)
     }
 
@@ -2919,7 +2920,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
                 for bz in z {
                     let coord = BlockCoord(x: bx, y: by, z: bz)
                     // Never carve bedrock or player-modified blocks.
-                    guard by > 0, !modifiedCoords.contains(coord) else { continue }
+                    guard by > -64, by <= 315, !modifiedCoords.contains(coord) else { continue }
                     blocks.removeValue(forKey: coord)
                     blockNodes[coord]?.removeFromParentNode()
                     blockNodes.removeValue(forKey: coord)
@@ -2971,7 +2972,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
                     let distance = dx * dx + dy * dy + dz * dz
                     guard distance <= 9 else { continue }
                     let coord = BlockCoord(x: centerX + dx, y: centerY + dy, z: centerZ + dz)
-                    guard coord.y > 0, !modifiedCoords.contains(coord) else { continue }
+                    guard coord.y > -64, coord.y <= 315, !modifiedCoords.contains(coord) else { continue }
                     if distance >= 5 {
                         setGeneratedBlock(coord, type: .amethyst)
                     } else {
@@ -4537,6 +4538,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     private func setBlockInternal(coord: BlockCoord, type: BlockType, markModified: Bool = true) {
+        guard (-64...315).contains(coord.y) else { return }
         // Mirror into Swift dictionaries/nodes, sync the C++ world, and mark
         // the chunk mesh dirty (rebuilt async) instead of rebuilding it
         // synchronously on every single block change.
@@ -4550,7 +4552,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
         blocks[coord] = type
         if markModified { modifiedCoords.insert(coord) }
 
-        let isChunkMeshBlock = (0...11).contains(coord.y) && !type.isTranslucent && type != .door && type != .bed
+        let isChunkMeshBlock = (-64...315).contains(coord.y) && !type.isTranslucent && type != .door && type != .bed
         if isChunkMeshBlock {
             if let existing = blockNodes.removeValue(forKey: coord) {
                 existing.removeFromParentNode()
@@ -5717,7 +5719,8 @@ final class VoxelWorldController: NSObject, ObservableObject {
                 if selectedTool == .fishingRod { statusMessage = "Aim at a water block to fish" }
                 return
             }
-            if let removedType = blocks[targetCoord] {
+            let engineBlockName = engine.blockName(atX: targetCoord.x, y: targetCoord.y, z: targetCoord.z)
+            if let removedType = blocks[targetCoord] ?? BlockType(rawValue: engineBlockName) {
                 if removedType == .bedrock || !removedType.miningHardness.isFinite {
                     statusMessage = "This block cannot be mined"
                     miningProgress = 0
@@ -5995,7 +5998,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
             for dy in -1...1 {
                 for dz in -1...1 {
                     let cand = BlockCoord(x: coord.x + dx, y: coord.y + dy, z: coord.z + dz)
-                    if blocks[cand] == nil && cand.y > 0 {
+                    if blocks[cand] == nil && cand.y > -64 && cand.y <= 315 {
                         let touchesObsidian = [
                             BlockCoord(x: cand.x + 1, y: cand.y, z: cand.z), BlockCoord(x: cand.x - 1, y: cand.y, z: cand.z),
                             BlockCoord(x: cand.x, y: cand.y + 1, z: cand.z), BlockCoord(x: cand.x, y: cand.y - 1, z: cand.z),
@@ -6213,7 +6216,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
             for dy in -1...1 {
                 for dz in -1...1 {
                     let target = BlockCoord(x: center.x + dx, y: center.y + dy, z: center.z + dz)
-                    if target.y > 0, let existing = blocks[target], existing != .bedrock {
+                    if (-64...315).contains(target.y), let existing = blocks[target], existing != .bedrock {
                         spawnBreakParticles(at: target, color: existing.particleColor)
                         removeBlockInternal(coord: target)
                         broadcastBlockEdit(coord: target, type: nil)
