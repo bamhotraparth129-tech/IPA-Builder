@@ -678,21 +678,6 @@ void placeBeachCamp(GenBuilder& g, int bx, int by, int bz) {
     g.place(bx-1, by, bz+1, BlockId::Wood);
 }
 
-void placeDungeonRoom(GenBuilder& g, int bx, int by, int bz) {
-    for (int dx = 0; dx <= 4; ++dx)
-        for (int dz = 0; dz <= 4; ++dz) {
-            g.place(bx+dx, by, bz+dz, (dx + dz) % 2 == 0 ? BlockId::MossyCobble : BlockId::StoneBricks);
-            const bool wall = dx == 0 || dx == 4 || dz == 0 || dz == 4;
-            if (wall)
-                for (int dy = 1; dy <= 3; ++dy) {
-                    if (!(dx == 2 && dz == 0 && dy <= 2))
-                        g.place(bx+dx, by+dy, bz+dz, BlockId::StoneBricks);
-                }
-        }
-    g.place(bx+2, by+1, bz+2, BlockId::Chest);
-    g.place(bx+1, by+1, bz+1, BlockId::SoulTorch);
-}
-
 void placeEndPillar(GenBuilder& g, int bx, int by, int bz) {
     for (int dy = 0; dy < 3; ++dy) g.place(bx, by+dy, bz, BlockId::Obsidian);
     g.place(bx, by+3, bz, BlockId::EndCrystal);
@@ -720,8 +705,10 @@ void placeAbandonedMineshaft(GenBuilder& g, int cx, int cz, int seed) {
     if (seed % 2 == 0) g.put(cx, 2, cz+2, BlockId::Furnace);
 }
 
-void placeAmethystGeode(GenBuilder& g, int cx, int cz, int seed) {
-    const int centerY = 3 + seed % 2;
+void placeAmethystGeode(GenBuilder& g, int cx, int cz, int seed, int surfaceY) {
+    // Geodes must be underground, with a substantial roof of terrain above them.
+    if (surfaceY < 12) return;
+    const int centerY = surfaceY - 8 - (seed % 3);
     for (int dx = -3; dx <= 3; ++dx)
         for (int dy = -3; dy <= 3; ++dy)
             for (int dz = -3; dz <= 3; ++dz) {
@@ -980,19 +967,11 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
                         if (hash % 37 == 0 && height >= 3) g.place(x, height + 1, z, BlockId::Snow);
                         break;
                     case Biome::Jungle:
-                        if (height >= 3 && hash % 601 == 0) placeJungleTemple(g, x, height + 1, z);
                         if (height >= 3 && hash % 9 == 0) placeTree(g, x, height + 1, z, BlockId::Wood);
                         if (hash % 23 == 0 && height >= 3) g.place(x, height + 1, z, BlockId::Leaves);
                         break;
                     case Biome::Swamp:
                         if (height >= 2 && hash % 21 == 0) placeTree(g, x, height + 1, z, BlockId::Wood);
-                        if (hash % 11 == 0 && height <= 4) {
-                            const Coord c{x, height + 1, z};
-                            if (g.at(x, height + 1, z) == BlockId::Air && storedBlockAt(x, height + 1, z) == BlockId::Air)
-                                g.place(x, height + 1, z, BlockId::Water);
-                            (void)c;
-                        }
-                        if (hash % 31 == 0 && height >= 2) g.place(x, height + 1, z, BlockId::MossyCobble);
                         break;
                     case Biome::Beach:
                         break;
@@ -1006,8 +985,6 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
                     case Biome::Ocean:
                         break;
                 }
-                if (biome != Biome::Ocean && hash % 83 == 0 && height >= 3)
-                    placeDungeonRoom(g, x, height + 1, z);
                 if (biome == Biome::Ocean && height <= 2) {
                     const int localX = ((x % kChunkSize) + kChunkSize) % kChunkSize;
                     const int localZ = ((z % kChunkSize) + kChunkSize) % kChunkSize;
@@ -1036,10 +1013,7 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
             }
             return terrainHeight(gx + seedOffX_, gz + seedOffZ_, biomeAt(gx, gz, dim));
         };
-        if (structureSeed % 17 == 0) placeAbandonedMineshaft(g, centerX, centerZ, structureSeed);
-        else if (structureSeed % 23 == 0) placeAmethystGeode(g, centerX, centerZ, structureSeed);
-        else if (structureSeed % 29 == 0) placeUndergroundFossil(g, centerX, centerZ, structureSeed);
-        else if (structureSeed % 31 == 0) placeDungeon(g, centerX, centerZ, structureSeed);
+        if (structureSeed % 23 == 0) placeAmethystGeode(g, centerX, centerZ, structureSeed, groundAt(centerX, centerZ));
         else if (structureSeed % 37 == 0) placeRuinedPortal(g, centerX, groundAt(centerX, centerZ) + 1, centerZ, structureSeed);
         // Villages are intentionally rare and are the only source of surface
         // houses/chests. A village uses the local biome's building palette.
@@ -1100,6 +1074,18 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
             g.place(centerX + 5, y + 1, centerZ + 4, BlockId::Water);
             g.place(centerX, y + 1, centerZ + 4, BlockId::Chest);
         }
+
+        // Independent deterministic rolls: underground structures remain present
+        // at their requested frequencies. Surface dungeon rooms stay removed.
+        const int dungeonRoll = std::abs(wrapMul(structureSeed, 31) ^ 0x13579B);
+        const int mineshaftRoll = std::abs(wrapMul(structureSeed, 47) ^ 0x2468AD);
+        const int fossilRoll = std::abs(wrapMul(structureSeed, 59) ^ 0x5A17C3);
+        const int templeRoll = std::abs(wrapMul(structureSeed, 71) ^ 0x71C9E5);
+        if (dungeonRoll % 10 == 0) placeDungeon(g, centerX, centerZ, structureSeed);
+        if (mineshaftRoll % 15 == 0) placeAbandonedMineshaft(g, centerX, centerZ, structureSeed);
+        if (fossilRoll % 10 == 0) placeUndergroundFossil(g, centerX, centerZ, structureSeed);
+        if (structureBiome == Biome::Jungle && templeRoll % 20 == 0)
+            placeJungleTemple(g, centerX - 2, groundAt(centerX, centerZ) + 1, centerZ - 2);
     }
 
     if (cx == 0 && cz == 0) {

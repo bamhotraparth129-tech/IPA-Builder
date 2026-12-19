@@ -317,7 +317,7 @@ std::vector<Coord> decayedLeavesAround(const std::function<BlockId(int,int,int)>
 // ---------------------------------------------------------------------------
 class Engine {
 public:
-    static constexpr int kChunkSize = 12;
+    static constexpr int kChunkSize = 16;
     static constexpr int kWorldHeight = 12;  // meshed band y=0..11, as before
     static constexpr int kChunkRadius = 1;
 
