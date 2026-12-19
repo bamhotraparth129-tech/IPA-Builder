@@ -280,7 +280,7 @@ struct MinervaWorldSettingsView: View {
     init(world: VoxelWorldController) {
         self.world = world
         let suffix = String(world.activeSlot)
-        _renderDistance = AppStorage(wrappedValue: 1, "minerva.world.\(suffix).renderDistance")
+        _renderDistance = AppStorage(wrappedValue: 4, "minerva.world.\(suffix).renderDistance")
         _dayCycle = AppStorage(wrappedValue: true, "minerva.world.\(suffix).dayCycle")
         _weatherCycle = AppStorage(wrappedValue: true, "minerva.world.\(suffix).weatherCycle")
         _mobSpawning = AppStorage(wrappedValue: true, "minerva.world.\(suffix).mobSpawning")
@@ -291,22 +291,36 @@ struct MinervaWorldSettingsView: View {
         NavigationStack {
             Form {
                 Section("World") {
-                    Picker("Render distance", selection: $renderDistance) {
-                        Text("Near").tag(1); Text("Normal").tag(2); Text("Far").tag(3)
+                    HStack {
+                        Text("Render distance")
+                        Spacer()
+                        Text("\(renderDistance) chunks").monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    Slider(value: Binding(
+                        get: { Double(renderDistance) },
+                        set: { renderDistance = Int($0.rounded()) }
+                    ), in: 2...6, step: 1) {
+                        Text("Render distance")
+                    } minimumValueLabel: {
+                        Text("2").font(.caption).foregroundStyle(.secondary)
+                    } maximumValueLabel: {
+                        Text("6").font(.caption).foregroundStyle(.secondary)
                     }
                     Toggle("Day / night cycle", isOn: $dayCycle)
                     Toggle("Weather cycle", isOn: $weatherCycle)
-                    Toggle("Mob spawning", isOn: $mobSpawning)
-                    Toggle("Keep inventory on defeat", isOn: $keepInventory)
                 }
-                Section {
-                    Text("These settings are stored separately for each world and applied to the running world.")
+                Section("Gameplay") {
+                    Toggle("Mob spawning", isOn: $mobSpawning)
+                    Toggle("Keep inventory", isOn: $keepInventory)
+                }
+                Section("About these settings") {
+                    Text("Render distance changes the number of terrain chunks streamed around the player. Day/night and weather cycles control their respective world cycles. Mob spawning controls hostile and passive ambient mobs; villagers remain. Keep inventory preserves your carried inventory when you are defeated.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("World Settings")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
-            .onAppear { applyRules() }
+            .onAppear { renderDistance = min(6, max(2, renderDistance)); applyRules() }
             .onChange(of: renderDistance) { _ in world.setWorldRenderDistance(renderDistance) }
             .onChange(of: dayCycle) { _ in applyRules() }
             .onChange(of: weatherCycle) { _ in applyRules() }

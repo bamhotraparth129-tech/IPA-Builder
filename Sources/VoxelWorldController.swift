@@ -184,8 +184,8 @@ final class VoxelWorldController: NSObject, ObservableObject {
     private var savePending = false
     private var lastSaveEnqueueTime: TimeInterval = 0
 
-    private let chunkSize = 12
-    private var chunkRadius = 1
+    private let chunkSize = 16
+    private var chunkRadius = 4
     private var maxViewDistance: Float { Float(chunkRadius * chunkSize * 2) }
 
     // Per-slot world seed (0 = legacy unseeded terrain for old saves).
@@ -420,7 +420,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     func setWorldRenderDistance(_ value: Int) {
-        let bounded = min(3, max(1, value))
+        let bounded = min(6, max(2, value))
         guard chunkRadius != bounded else { return }
         chunkRadius = bounded
         lastStreamCenter = nil
@@ -1783,7 +1783,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
         let slotSuffix = String(activeSlot)
         isAutoCycleEnabled = defaults.object(forKey: "minerva.world.\(slotSuffix).dayCycle") as? Bool ?? true
         isWeatherCycleEnabled = defaults.object(forKey: "minerva.world.\(slotSuffix).weatherCycle") as? Bool ?? true
-        chunkRadius = min(3, max(1, defaults.object(forKey: "minerva.world.\(slotSuffix).renderDistance") as? Int ?? 1))
+        chunkRadius = min(6, max(2, defaults.object(forKey: "minerva.world.\(slotSuffix).renderDistance") as? Int ?? 4))
         streamGeneration &+= 1
         lastStreamCenter = nil
         pendingChunkJobs.removeAll()
@@ -2422,13 +2422,6 @@ final class VoxelWorldController: NSObject, ObservableObject {
                         if height >= 2 && hash % 21 == 0 {
                             placeTree(baseX: x, baseY: height + 1, baseZ: z, logType: .wood)
                         }
-                        if hash % 11 == 0 && height <= 4 {
-                            let shallow = BlockCoord(x: x, y: height + 1, z: z)
-                            if blocks[shallow] == nil { setBlockInternal(coord: shallow, type: .water, markModified: false) }
-                        }
-                        if hash % 31 == 0 && height >= 2 {
-                            setBlockInternal(coord: BlockCoord(x: x, y: height + 1, z: z), type: .mossyCobble, markModified: false)
-                        }
                     case .beach:
                         break
                     case .hell:
@@ -2441,10 +2434,6 @@ final class VoxelWorldController: NSObject, ObservableObject {
                         }
                     case .desert, .ocean:
                         break
-                    }
-
-                    if biome != .ocean && hash % 83 == 0 && height >= 3 {
-                        placeDungeonRoom(baseX: x, baseY: height + 1, baseZ: z)
                     }
 
                     if biome == .ocean && height <= 2 {
@@ -2478,23 +2467,34 @@ final class VoxelWorldController: NSObject, ObservableObject {
             let centerX = minX + 3 + (structureSeed % 6)
             let centerZ = minZ + 3 + ((structureSeed / 7) % 6)
             let structureBiome = BiomeType.biomeAt(x: centerX, z: centerZ, dimension: .overworld)
-            if structureSeed % 17 == 0 {
-                placeAbandonedMineshaft(centerX: centerX, centerZ: centerZ, seed: structureSeed)
-            } else if structureSeed % 23 == 0 {
+            // Surface features retain their own rolls. Underground structures use
+            // separate deterministic rolls so each has its requested per-chunk rate.
+            if structureSeed % 23 == 0 {
                 placeAmethystGeode(centerX: centerX, centerZ: centerZ, seed: structureSeed)
-            } else if structureSeed % 29 == 0 {
-                placeUndergroundFossil(centerX: centerX, centerZ: centerZ, seed: structureSeed)
-            } else if structureSeed % 31 == 0 {
-                placeDungeon(centerX: centerX, centerZ: centerZ, seed: structureSeed)
             } else if structureSeed % 37 == 0 {
                 let ground = highestSolidY(atX: centerX, z: centerZ)
                 placeRuinedPortal(centerX: centerX, baseY: ground + 1, centerZ: centerZ, seed: structureSeed)
             } else if structureBiome == .desert && structureSeed % 13 == 0 {
                 let ground = highestSolidY(atX: centerX, z: centerZ)
                 placeDesertWell(centerX: centerX, baseY: ground + 1, centerZ: centerZ)
-            } else if structureBiome == .jungle && structureSeed % 19 == 0 {
+            }
+
+            let dungeonRoll = abs((structureSeed &* 31) ^ 0x13579B)
+            let mineshaftRoll = abs((structureSeed &* 47) ^ 0x2468AD)
+            let fossilRoll = abs((structureSeed &* 59) ^ 0x5A17C3)
+            let templeRoll = abs((structureSeed &* 71) ^ 0x71C9E5)
+            if dungeonRoll % 10 == 0 {
+                placeDungeon(centerX: centerX, centerZ: centerZ, seed: structureSeed)
+            }
+            if mineshaftRoll % 15 == 0 {
+                placeAbandonedMineshaft(centerX: centerX, centerZ: centerZ, seed: structureSeed)
+            }
+            if fossilRoll % 10 == 0 {
+                placeUndergroundFossil(centerX: centerX, centerZ: centerZ, seed: structureSeed)
+            }
+            if structureBiome == .jungle && templeRoll % 20 == 0 {
                 let ground = highestSolidY(atX: centerX, z: centerZ)
-                placeJungleShrine(centerX: centerX, baseY: ground + 1, centerZ: centerZ, seed: structureSeed)
+                placeJungleTemple(baseX: centerX - 2, baseY: ground + 1, baseZ: centerZ - 2)
             }
         }
 
@@ -2745,24 +2745,6 @@ final class VoxelWorldController: NSObject, ObservableObject {
         }
     }
 
-    private func placeDungeonRoom(baseX: Int, baseY: Int, baseZ: Int) {
-        for dx in 0...4 {
-            for dz in 0...4 {
-                let floorC = BlockCoord(x: baseX + dx, y: baseY, z: baseZ + dz)
-                setBlockInternal(coord: floorC, type: (dx + dz) % 2 == 0 ? .mossyCobble : .stoneBricks, markModified: false)
-                let isWall = (dx == 0 || dx == 4 || dz == 0 || dz == 4)
-                if isWall {
-                    for dy in 1...3 {
-                        if !(dx == 2 && dz == 0 && dy <= 2) {
-                            setBlockInternal(coord: BlockCoord(x: baseX + dx, y: baseY + dy, z: baseZ + dz), type: .stoneBricks, markModified: false)
-                        }
-                    }
-                }
-            }
-        }
-        setBlockInternal(coord: BlockCoord(x: baseX + 2, y: baseY + 1, z: baseZ + 2), type: .chest, markModified: false)
-        setBlockInternal(coord: BlockCoord(x: baseX + 1, y: baseY + 1, z: baseZ + 1), type: .soulTorch, markModified: false)
-    }
 
     private func placeVillageHut(baseX: Int, baseY: Int, baseZ: Int) {
         // Compact 5x5 village house. Deterministic placement keeps chunk generation repeatable.
@@ -2977,7 +2959,9 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     private func placeAmethystGeode(centerX: Int, centerZ: Int, seed: Int) {
-        let centerY = 3 + seed % 2
+        let surfaceY = highestSolidY(atX: centerX, z: centerZ)
+        guard surfaceY >= 12 else { return }
+        let centerY = surfaceY - 8 - (seed % 3)
         for dx in -3...3 {
             for dy in -3...3 {
                 for dz in -3...3 {
