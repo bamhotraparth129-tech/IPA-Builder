@@ -16,10 +16,14 @@ struct VoxelSceneView: UIViewRepresentable {
         view.scene = controller.scene
         controller.activeSceneView = view
         view.pointOfView = controller.cameraNode
-        view.delegate = controller
+        // The game loop is driven by the coordinator's main-thread display link.
+        // Do not attach the ObservableObject controller as a SceneKit delegate.
+        view.delegate = nil
         view.isPlaying = true
         view.loops = true
-        view.antialiasingMode = .multisampling2X
+        view.preferredFramesPerSecond = 30
+        view.antialiasingMode = .none
+        view.rendersContinuously = true
         view.backgroundColor = UIColor(red: 0.53, green: 0.78, blue: 0.98, alpha: 1.0)
 
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
@@ -38,6 +42,7 @@ struct VoxelSceneView: UIViewRepresentable {
         view.addGestureRecognizer(tap)
 
         context.coordinator.scnView = view
+        context.coordinator.startDisplayLink()
         return view
     }
 
@@ -48,6 +53,7 @@ struct VoxelSceneView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: SCNView, coordinator: Coordinator) {
         uiView.isPlaying = false
         uiView.delegate = nil
+        coordinator.stopDisplayLink()
         if coordinator.controller.activeSceneView === uiView {
             coordinator.controller.activeSceneView = nil
         }
@@ -57,8 +63,27 @@ struct VoxelSceneView: UIViewRepresentable {
         let controller: VoxelWorldController
         weak var scnView: SCNView?
         private var lastPanPoint: CGPoint?
+        private var displayLink: CADisplayLink?
 
         init(controller: VoxelWorldController) { self.controller = controller }
+
+        func startDisplayLink() {
+            guard displayLink == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(tickGameLoop(_:)))
+            link.preferredFramesPerSecond = 30
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+
+        func stopDisplayLink() {
+            displayLink?.invalidate()
+            displayLink = nil
+            controller.setMoveInput(forward: 0, strafe: 0)
+        }
+
+        @objc private func tickGameLoop(_ link: CADisplayLink) {
+            controller.updateGameFrame(atTime: link.timestamp)
+        }
 
         // The SceneKit view sits underneath the SwiftUI HUD. Explicitly reject
         // touches in HUD zones so camera-look and world-tap recognizers cannot
@@ -76,7 +101,7 @@ struct VoxelSceneView: UIViewRepresentable {
             // scroll areas (which made the whole button UI slide around).
             let topHUD = y < 0.20
             let bottomHUD = y > 0.80
-            let leftMovementPad = x < 0.24 && y > 0.60
+            let leftMovementPad = x < 0.35 && y > 0.56
             // Match the actual right-hand control column near the screen edge.
             let rightActionPad = x > 0.84 && y > 0.28
             return !(topHUD || bottomHUD || leftMovementPad || rightActionPad)

@@ -147,7 +147,6 @@ struct MinervaSettingsView: View {
     @AppStorage("minerva.invertLook") private var invertLook = false
     @AppStorage("minerva.touchSensitivity") private var touchSensitivity = 1.0
     @AppStorage("minerva.uiScale") private var uiScale = 1.0
-    @AppStorage("minerva.renderDistance") private var renderDistance = 1
     @AppStorage("minerva.graphics") private var graphics = "Balanced"
     @AppStorage("minerva.clouds") private var clouds = true
     @AppStorage("minerva.particles") private var particles = true
@@ -157,11 +156,6 @@ struct MinervaSettingsView: View {
     @AppStorage("minerva.soundVolume") private var soundVolume = 80.0
     @AppStorage("minerva.ambientVolume") private var ambientVolume = 70.0
     @AppStorage("minerva.autosave") private var autosave = true
-    @AppStorage("minerva.mobSpawning") private var mobSpawning = true
-    @AppStorage("minerva.weatherCycle") private var weatherCycle = true
-    @AppStorage("minerva.fireSpread") private var fireSpread = true
-    @AppStorage("minerva.keepInventory") private var keepInventory = false
-    @AppStorage("minerva.friendlyFire") private var friendlyFire = false
     @AppStorage("minerva.showFPS") private var showFPS = false
 
     var body: some View {
@@ -175,7 +169,6 @@ struct MinervaSettingsView: View {
                         ForEach(["Peaceful", "Easy", "Normal", "Hard"], id: \.self) { Text($0) }
                     }
                     Toggle("Auto-jump preference", isOn: $autoJump)
-                    Toggle("Keep inventory on defeat", isOn: $keepInventory)
                 }
                 Section("Video and Graphics") {
                     Picker("Graphics quality", selection: $graphics) {
@@ -246,11 +239,10 @@ struct MinervaSettingsView: View {
     private func resetPreferences() {
         difficulty = "Normal"; autoJump = false; viewBobbing = true; showCoordinates = true
         showSubtitles = false; reducedMotion = false; leftHanded = false; invertLook = false
-        touchSensitivity = 1.0; uiScale = 1.0; renderDistance = 1; graphics = "Balanced"
+        touchSensitivity = 1.0; uiScale = 1.0; graphics = "Balanced"
         clouds = true; particles = true; fancyLeaves = true; screenShake = true
         musicVolume = 70; soundVolume = 80; ambientVolume = 70; autosave = true
-        mobSpawning = true; weatherCycle = true; fireSpread = true; keepInventory = false
-        friendlyFire = false; showFPS = false
+        showFPS = false
     }
 }
 
@@ -282,6 +274,8 @@ struct MinervaWorldSettingsView: View {
     @AppStorage private var renderDistance: Int
     @AppStorage private var dayCycle: Bool
     @AppStorage private var weatherCycle: Bool
+    @AppStorage private var mobSpawning: Bool
+    @AppStorage private var keepInventory: Bool
 
     init(world: VoxelWorldController) {
         self.world = world
@@ -289,6 +283,8 @@ struct MinervaWorldSettingsView: View {
         _renderDistance = AppStorage(wrappedValue: 1, "minerva.world.\(suffix).renderDistance")
         _dayCycle = AppStorage(wrappedValue: true, "minerva.world.\(suffix).dayCycle")
         _weatherCycle = AppStorage(wrappedValue: true, "minerva.world.\(suffix).weatherCycle")
+        _mobSpawning = AppStorage(wrappedValue: true, "minerva.world.\(suffix).mobSpawning")
+        _keepInventory = AppStorage(wrappedValue: false, "minerva.world.\(suffix).keepInventory")
     }
 
     var body: some View {
@@ -300,9 +296,11 @@ struct MinervaWorldSettingsView: View {
                     }
                     Toggle("Day / night cycle", isOn: $dayCycle)
                     Toggle("Weather cycle", isOn: $weatherCycle)
+                    Toggle("Mob spawning", isOn: $mobSpawning)
+                    Toggle("Keep inventory on defeat", isOn: $keepInventory)
                 }
                 Section {
-                    Text("These settings are stored separately for each world. Render distance and day/weather cycles are applied to the running world.")
+                    Text("These settings are stored separately for each world and applied to the running world.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -312,10 +310,11 @@ struct MinervaWorldSettingsView: View {
             .onChange(of: renderDistance) { _ in world.setWorldRenderDistance(renderDistance) }
             .onChange(of: dayCycle) { _ in applyRules() }
             .onChange(of: weatherCycle) { _ in applyRules() }
+            .onChange(of: mobSpawning) { _ in world.setWorldMobSpawning(mobSpawning) }
         }
     }
 
-    private func applyRules() { world.applyWorldRules(dayCycle: dayCycle, weatherCycle: weatherCycle); world.setWorldRenderDistance(renderDistance) }
+    private func applyRules() { world.applyWorldRules(dayCycle: dayCycle, weatherCycle: weatherCycle); world.setWorldRenderDistance(renderDistance); world.setWorldMobSpawning(mobSpawning) }
 }
 
 struct HoldRepeatActionButton: View {
@@ -535,15 +534,12 @@ struct VoxelGameView: View {
                 Spacer()
 
                 ZStack(alignment: .bottomLeading) {
-                    VStack(spacing: 6) {
-                        MoveHoldButton(systemImage: "chevron.up", onPress: { world.setMoveInput(forward: 1, strafe: 0) }, onRelease: { world.setMoveInput(forward: 0, strafe: 0) })
-                        HStack(spacing: 6) {
-                            MoveHoldButton(systemImage: "chevron.left", onPress: { world.setMoveInput(forward: 0, strafe: -1) }, onRelease: { world.setMoveInput(forward: 0, strafe: 0) })
-                            MoveHoldButton(systemImage: "chevron.down", onPress: { world.setMoveInput(forward: -1, strafe: 0) }, onRelease: { world.setMoveInput(forward: 0, strafe: 0) })
-                            MoveHoldButton(systemImage: "chevron.right", onPress: { world.setMoveInput(forward: 0, strafe: 1) }, onRelease: { world.setMoveInput(forward: 0, strafe: 0) })
-                        }
+                    VirtualJoystick { vector in
+                        world.setMoveInput(forward: -vector.dy, strafe: vector.dx)
                     }
-                    .padding(.leading, 8)
+                    .frame(width: 116, height: 116)
+                    .padding(.leading, 10)
+                    .padding(.bottom, 6)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .bottomTrailing) {
@@ -560,16 +556,9 @@ struct VoxelGameView: View {
                                     .padding(.vertical, 10)
                                     .background(.green.opacity(0.82), in: RoundedRectangle(cornerRadius: 10))
                             }
-                            Button {
+                            HoldRepeatActionButton(title: "BREAK", systemImage: "hammer.fill", tint: .red) {
                                 world.activeTool = .breakBlock
                                 world.performCrosshairAction()
-                            } label: {
-                                Label("BREAK", systemImage: "hammer.fill")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 10)
-                                    .background(.red.opacity(0.78), in: RoundedRectangle(cornerRadius: 10))
                             }
                         }
                         Button { world.jump() } label: {
@@ -666,7 +655,7 @@ struct VoxelGameView: View {
         .sheet(isPresented: $world.showCraftSheet) {
             CraftingSheetView(world: world)
         }
-        .sheet(isPresented: $world.showInventorySheet, onDismiss: {
+        .fullScreenCover(isPresented: $world.showInventorySheet, onDismiss: {
             world.resumeGame()
         }) {
             InventorySheetView(world: world)
@@ -795,6 +784,52 @@ private struct HotbarSlotButton: View {
             .shadow(color: .black.opacity(0.35), radius: 1, x: 1, y: 1)
         }
         .buttonStyle(.plain)
+    }
+}
+
+struct VirtualJoystick: View {
+    let onChange: (CGVector) -> Void
+    @State private var knobOffset: CGSize = .zero
+    @State private var active = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            let side = min(proxy.size.width, proxy.size.height)
+            let radius = side * 0.36
+            ZStack {
+                Circle()
+                    .fill(Color.black.opacity(0.42))
+                    .overlay(Circle().stroke(Color.white.opacity(0.52), lineWidth: 2))
+                    .frame(width: side, height: side)
+                Circle()
+                    .fill(Color.white.opacity(active ? 0.82 : 0.62))
+                    .overlay(Circle().stroke(Color.black.opacity(0.55), lineWidth: 2))
+                    .frame(width: side * 0.40, height: side * 0.40)
+                    .offset(knobOffset)
+                    .shadow(color: .black.opacity(0.35), radius: 3, y: 2)
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    active = true
+                    let dx = value.location.x - proxy.size.width / 2
+                    let dy = value.location.y - proxy.size.height / 2
+                    let length = hypot(dx, dy)
+                    let scale = length > radius ? radius / max(length, 0.001) : 1
+                    let x = dx * scale
+                    let y = dy * scale
+                    knobOffset = CGSize(width: x, height: y)
+                    onChange(CGVector(dx: max(-1, min(1, x / radius)), dy: max(-1, min(1, y / radius))))
+                }
+                .onEnded { _ in
+                    active = false
+                    knobOffset = .zero
+                    onChange(.zero)
+                })
+            .onDisappear { onChange(.zero) }
+        }
+        .accessibilityLabel("Movement joystick")
     }
 }
 

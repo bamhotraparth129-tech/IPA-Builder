@@ -6,7 +6,7 @@ import MultipeerConnectivity
 
 // MARK: - Infinite Voxel World Engine
 
-final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDelegate {
+final class VoxelWorldController: NSObject, ObservableObject {
     @Published var selectedBlock: BlockType = .grass
     @Published var selectedHotbarItem: HotbarItem? = nil
     weak var activeSceneView: SCNView?
@@ -162,13 +162,6 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     // the interactive main-thread path while preserving save order.
     private let saveQueue = DispatchQueue(label: "Minerva.WorldSave", qos: .utility)
 
-    // SceneKit invokes renderer(_:updateAtTime:) on its private rendering queue.
-    // Published/ObservableObject mutations from that queue can deadlock with SwiftUI
-    // when the main thread publishes an interaction result (e.g. PLACE/BREAK).
-    // Coalesce callbacks and run the entire game-state/HUD tick on the main queue.
-    private let renderUpdateGateLock = NSLock()
-    private var renderUpdateScheduled = false
-
     // MARK: - C++ mechanics core + non-freezing streaming
     // Game mechanics live in Sources/Engine/VoxelEngine.cpp behind
     // MVMinervaEngine. Swift keeps SceneKit/SwiftUI glue only (see
@@ -187,6 +180,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     private var dirtyChunkMeshes: Set<ChunkCoord> = []
     private var chunkMeshesInFlight: Set<ChunkCoord> = []
     private var lastChunkInstallTime: TimeInterval = 0
+    private var lastMeshInstallFrameTime: TimeInterval = 0
     private var savePending = false
     private var lastSaveEnqueueTime: TimeInterval = 0
 
@@ -226,6 +220,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     private var cropGrowthCycle: Int = 0
     private var dayClockTimer: Float = 0.0
     private var villagerGrowthTimer: Float = 0.0
+    private var lastVillageVillagerSpawnAt: TimeInterval = 0
     private var regenerationTickTimer: Float = 0.0
     private var naturalRegenerationTimer: Float = 0.0
     private var starvationTimer: Float = 0.0
@@ -435,6 +430,20 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     func applyWorldRules(dayCycle: Bool, weatherCycle: Bool) {
         isAutoCycleEnabled = dayCycle
         isWeatherCycleEnabled = weatherCycle
+    }
+
+    private func worldRuleKey(_ name: String) -> String { "minerva.world.\(activeSlot).\(name)" }
+    private func worldRule(_ name: String, default fallback: Bool) -> Bool {
+        UserDefaults.standard.object(forKey: worldRuleKey(name)) as? Bool ?? fallback
+    }
+    func setWorldMobSpawning(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: worldRuleKey("mobSpawning"))
+        if !enabled {
+            for mob in mobs where mob.kind != .villager { mob.node.removeFromParentNode() }
+            mobs.removeAll { $0.kind != .villager }
+        } else if mobs.filter({ $0.kind != .villager }).count < 3 {
+            spawnMobsNearPlayer(aroundX: Int(floor(playerPos.x)), z: Int(floor(playerPos.z)))
+        }
     }
 
 
@@ -1986,7 +1995,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         statusMessage = "World loaded. Preparing nearby creatures…"
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self else { return }
-            if UserDefaults.standard.object(forKey: "minerva.mobSpawning") as? Bool != false {
+            if self.worldRule("mobSpawning", default: true) {
                 self.spawnMobsNearPlayer(aroundX: Int(floor(self.playerPos.x)), z: Int(floor(self.playerPos.z)))
             }
             if let savedVillagers {
@@ -2143,6 +2152,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         lastChunkMaintenanceTime = now
         retargetChunkStreaming()
         pumpChunkStreaming()
+        trySpawnVillageVillager(aroundX: Int(floor(playerPos.x)), z: Int(floor(playerPos.z)))
     }
 
     private func updateChunksAroundPlayerLegacy(force: Bool = false) {
@@ -2392,17 +2402,11 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                         if height >= 3 && hash % 48 == 0 {
                             placeTree(baseX: x, baseY: height + 1, baseZ: z, logType: .wood)
                         }
-                        if height >= 3 && hash % 61 == 0 {
-                            placeVillageHut(baseX: x, baseY: height + 1, baseZ: z)
-                        }
                     case .highlands:
                         if height >= 5 && hash % 24 == 0 {
                             placeTree(baseX: x, baseY: height + 1, baseZ: z, logType: .spruceLog)
                         }
                     case .taiga:
-                        if height >= 3 && hash % 641 == 0 {
-                            placeTaigaCabin(baseX: x, baseY: height + 1, baseZ: z)
-                        }
                         if height >= 3 && hash % 13 == 0 {
                             placeTree(baseX: x, baseY: height + 1, baseZ: z, logType: .spruceLog)
                         }
@@ -2410,9 +2414,6 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                             setBlockInternal(coord: BlockCoord(x: x, y: height + 1, z: z), type: .snow, markModified: false)
                         }
                     case .jungle:
-                        if height >= 3 && hash % 601 == 0 {
-                            placeJungleTemple(baseX: x, baseY: height + 1, baseZ: z)
-                        }
                         if height >= 3 && hash % 9 == 0 {
                             placeTree(baseX: x, baseY: height + 1, baseZ: z, logType: .wood)
                         }
@@ -2420,9 +2421,6 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                             setBlockInternal(coord: BlockCoord(x: x, y: height + 1, z: z), type: .leaves, markModified: false)
                         }
                     case .swamp:
-                        if height >= 2 && hash % 701 == 0 {
-                            placeSwampHut(baseX: x, baseY: height + 1, baseZ: z)
-                        }
                         if height >= 2 && hash % 21 == 0 {
                             placeTree(baseX: x, baseY: height + 1, baseZ: z, logType: .wood)
                         }
@@ -2434,12 +2432,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                             setBlockInternal(coord: BlockCoord(x: x, y: height + 1, z: z), type: .mossyCobble, markModified: false)
                         }
                     case .beach:
-                        if height >= 2 && hash % 701 == 0 {
-                            placeBeachCamp(baseX: x, baseY: height + 1, baseZ: z)
-                        }
-                        if height >= 2 && hash % 79 == 0 {
-                            setBlockInternal(coord: BlockCoord(x: x, y: height + 1, z: z), type: .wood, markModified: false)
-                        }
+                        break
                     case .hell:
                         if height >= 4 && hash % 29 == 0 {
                             setBlockInternal(coord: BlockCoord(x: x, y: height + 1, z: z), type: .glowstone, markModified: false)
@@ -2476,12 +2469,6 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                         }
                     }
 
-                    if biome != .ocean && hash % 97 == 0 {
-                        let chestCoord = BlockCoord(x: x, y: height + 1, z: z)
-                        if blocks[chestCoord] == nil {
-                            setBlockInternal(coord: chestCoord, type: .chest, markModified: false)
-                        }
-                    }
                 }
             }
         }
@@ -3200,6 +3187,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     private func spawnMobsNearPlayer(aroundX cx: Int, z cz: Int) {
+        guard worldRule("mobSpawning", default: true) else { return }
         while mobs.count > 9 {
             let removed = mobs.removeFirst()
             removed.node.removeFromParentNode()
@@ -3212,17 +3200,17 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             let spawnBiome = BiomeType.biomeAt(x: cx, z: cz, dimension: .overworld)
             switch spawnBiome {
             case .swamp:
-                kinds = [.pig, .chicken, .sheep, .fox, .bear, .slime, .zombie, .spider, .villager]
+                kinds = [.pig, .chicken, .sheep, .fox, .bear, .slime, .zombie, .spider]
             case .jungle:
-                kinds = [.pig, .chicken, .sheep, .fox, .wolf, .spider, .zombie, .skeleton, .villager]
+                kinds = [.pig, .chicken, .sheep, .fox, .wolf, .spider, .zombie, .skeleton]
             case .taiga, .highlands:
-                kinds = [.sheep, .sheep, .cow, .chicken, .wolf, .bear, .skeleton, .zombie, .spider, .villager]
+                kinds = [.sheep, .sheep, .cow, .chicken, .wolf, .bear, .skeleton, .zombie, .spider]
             case .desert:
-                kinds = [.pig, .chicken, .zombie, .zombie, .skeleton, .spider, .sheep, .villager]
+                kinds = [.pig, .chicken, .zombie, .zombie, .skeleton, .spider, .sheep]
             case .forest:
-                kinds = [.sheep, .sheep, .pig, .cow, .chicken, .fox, .wolf, .spider, .zombie, .villager, .villager]
+                kinds = [.sheep, .sheep, .pig, .cow, .chicken, .fox, .wolf, .spider, .zombie]
             case .plains, .beach, .ocean:
-                kinds = [.sheep, .sheep, .pig, .cow, .chicken, .wolf, .villager, .villager, .zombie, .skeleton]
+                kinds = [.sheep, .sheep, .pig, .cow, .chicken, .wolf, .zombie, .skeleton]
             case .hell, .endgame:
                 kinds = [.zombie, .skeleton]
             }
@@ -3267,6 +3255,8 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
             mobsRootNode.addChildNode(node)
             mobs.append(mob)
         }
+
+        trySpawnVillageVillager(aroundX: cx, z: cz)
 
         // Hostile mobs can also inhabit nearby cave pockets instead of every spawn
         // being placed on the surface. The cap keeps the scene workload bounded.
@@ -3337,6 +3327,47 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
                 }
             }
         }
+    }
+
+    private func trySpawnVillageVillager(aroundX cx: Int, z cz: Int) {
+        guard activeDimension == .overworld,
+              worldRule("mobSpawning", default: true),
+              mobs.filter({ $0.kind == .villager }).count < 3 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastVillageVillagerSpawnAt >= 18 else { return }
+        let villageBeds = blocks.compactMap { coord, type -> (BlockCoord, Float)? in
+            guard type == .bed else { return nil }
+            let dx = Float(coord.x - cx), dz = Float(coord.z - cz)
+            let distance = simd_length(SIMD2<Float>(dx, dz))
+            return distance < 34 ? (coord, distance) : nil
+        }
+        // A player-placed single bed is not a village. Generated villages have
+        // several beds, so villagers only appear around an actual settlement.
+        guard villageBeds.count >= 2,
+              let nearestBed = villageBeds.min(by: { $0.1 < $1.1 })?.0 else { return }
+        lastVillageVillagerSpawnAt = now
+        let position = SIMD3<Float>(Float(nearestBed.x) + 1.5, Float(nearestBed.y) + 1.0, Float(nearestBed.z) + 0.5)
+        let node = makeMobNode(kind: .villager)
+        node.position = SCNVector3(position.x, position.y, position.z)
+        let villager = WorldMob(kind: .villager, position: position, yaw: 0, hp: 8, wanderTimer: 1.5, node: node)
+        villager.profession = villageProfession(near: position)
+        let villageBiome = BiomeType.biomeAt(x: cx, z: cz, dimension: .overworld)
+        let robeColor: UIColor
+        switch villageBiome {
+        case .desert: robeColor = UIColor(red: 0.72, green: 0.53, blue: 0.24, alpha: 1)
+        case .taiga, .highlands: robeColor = UIColor(red: 0.34, green: 0.43, blue: 0.55, alpha: 1)
+        case .jungle: robeColor = UIColor(red: 0.24, green: 0.48, blue: 0.29, alpha: 1)
+        case .beach: robeColor = UIColor(red: 0.70, green: 0.62, blue: 0.40, alpha: 1)
+        case .swamp: robeColor = UIColor(red: 0.43, green: 0.46, blue: 0.24, alpha: 1)
+        case .forest: robeColor = UIColor(red: 0.38, green: 0.29, blue: 0.19, alpha: 1)
+        default: robeColor = UIColor(red: 0.58, green: 0.43, blue: 0.28, alpha: 1)
+        }
+        node.childNodes.first?.geometry?.firstMaterial?.diffuse.contents = robeColor
+        assignVillagerDestinations(villager)
+        node.name = "mob_\(villager.id.uuidString)"
+        mobsRootNode.addChildNode(node)
+        mobs.append(villager)
+        saveWorld()
     }
 
     private func assignVillagerDestinations(_ villager: WorldMob) {
@@ -4738,6 +4769,15 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
     }
 
     func respawnPlayer() {
+        if !worldRule("keepInventory", default: false) {
+            inventory.removeAll()
+            foodInventory.removeAll()
+            potionInventory.removeAll()
+            hotbarSlots = Array(repeating: nil, count: 9)
+            selectedHotbarItem = nil
+            hotbarSelection = 0
+            saveWorld()
+        }
         let hasCustom = customSpawnCoord != nil
         let tx = customSpawnCoord?.x ?? 0
         let ty = customSpawnCoord?.y ?? 4
@@ -4858,27 +4898,11 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         }
     }
 
-    func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-        // Never mutate @Published state from SceneKit's rendering queue. Combine's
-        // ObservableObjectPublisher sends synchronously; publishing here while the
-        // main thread publishes statusMessage can create a main<->renderingQueue
-        // lock cycle. Only one main-thread update may be pending, so a busy UI cannot
-        // accumulate an unbounded queue of stale frame callbacks.
-        if !Thread.isMainThread {
-            renderUpdateGateLock.lock()
-            let shouldSchedule = !renderUpdateScheduled
-            if shouldSchedule { renderUpdateScheduled = true }
-            renderUpdateGateLock.unlock()
-            guard shouldSchedule else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.renderUpdateGateLock.lock()
-                self.renderUpdateScheduled = false
-                self.renderUpdateGateLock.unlock()
-                self.renderer(renderer, updateAtTime: time)
-            }
-            return
-        }
+    // Driven by a main-run-loop CADisplayLink, not SceneKit's renderer callback.
+    // This keeps ObservableObject updates off SceneKit's private render queue and
+    // avoids the main-thread/render-queue lock cycle seen in the iOS hang report.
+    func updateGameFrame(atTime time: TimeInterval) {
+        guard Thread.isMainThread else { return }
         if gameplaySuspended || isWorldLoading { lastFrameTime = time; return }
         reconcileHotbarInventory()
         let dt: Float
@@ -5075,7 +5099,7 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         if shouldDrainHunger { hungerDrainTimer = 0 }
 
         simTickTimer += dt
-        let shouldRunSim = (simTickTimer >= 0.85)
+        let shouldRunSim = (simTickTimer >= 1.50)
         if shouldRunSim { simTickTimer = 0 }
 
         netSyncTimer += dt
@@ -5089,8 +5113,11 @@ final class VoxelWorldController: NSObject, ObservableObject, SCNSceneRendererDe
         // SceneKit camera movement stays smooth at render frequency. Install at most
         // one chunk mesh per frame so nearby terrain streams in smoothly.
         updateCameraTransform()
-        processChunkMeshInstalls()
-        guard time - lastMainThreadUpdateTime >= 0.10 else { return }
+        if time - lastMeshInstallFrameTime >= 0.055 {
+            lastMeshInstallFrameTime = time
+            processChunkMeshInstalls()
+        }
+        guard time - lastMainThreadUpdateTime >= 0.12 else { return }
         lastMainThreadUpdateTime = time
 
         let updatedNight = nightProgress

@@ -140,19 +140,49 @@ enum BiomeType: String, CaseIterable {
         case .hell: return .hell
         case .endgame: return .endgame
         case .overworld:
-            let fx = Float(x) * 0.085
-            let fz = Float(z) * 0.085
-            let heat = sin(fx * 1.1 + fz * 0.4) * cos(fz * 0.9 - fx * 0.3)
-            let moisture = cos(fx * 0.7 - fz * 1.2) + sin((fx + fz) * 0.5) * 0.5
-            if moisture < -0.72 && abs(heat) < 0.72 { return .ocean }
-            if moisture >= -0.72 && moisture < -0.48 && abs(heat) < 0.82 { return .beach }
-            if heat > 0.08 && moisture > 0.78 { return .jungle }
-            if moisture > 0.58 && heat > -0.18 && heat <= 0.32 { return .swamp }
-            if heat < -0.05 && moisture > -0.12 { return .taiga }
-            if heat > 0.32 { return .desert }
-            if heat < -0.30 { return .highlands }
-            if moisture > 0.28 { return .forest }
-            return .plains
+            let region = 224
+            func mix(_ value: UInt32) -> UInt32 {
+                var v = value
+                v ^= v >> 16; v = v &* 0x7feb352d
+                v ^= v >> 15; v = v &* 0x846ca68b
+                v ^= v >> 16
+                return v
+            }
+            func cellHash(_ gx: Int, _ gz: Int) -> UInt32 {
+                let a = mix(UInt32(truncatingIfNeeded: gx) ^ 0x9e3779b9)
+                let b = mix(UInt32(truncatingIfNeeded: gz) ^ 0x85ebca6b)
+                return mix(a ^ (b &+ 0x27d4eb2d))
+            }
+            let cellX = Int(floor(Double(x) / Double(region)))
+            let cellZ = Int(floor(Double(z) / Double(region)))
+            var bestDistance = UInt64.max
+            var bestHash: UInt32 = 0
+            for dz in -1...1 {
+                for dx in -1...1 {
+                    let gx = cellX + dx, gz = cellZ + dz
+                    let hash = cellHash(gx, gz)
+                    let sx = gx * region + region / 2 + Int(hash % 97) - 48
+                    let sz = gz * region + region / 2 + Int((hash >> 8) % 97) - 48
+                    let ddx = Int64(x) - Int64(sx)
+                    let ddz = Int64(z) - Int64(sz)
+                    let distance = UInt64(ddx * ddx + ddz * ddz)
+                    if distance < bestDistance {
+                        bestDistance = distance
+                        bestHash = hash
+                    }
+                }
+            }
+            switch bestHash % 100 {
+            case 0...7: return .ocean
+            case 8...12: return .beach
+            case 13...23: return .desert
+            case 24...34: return .taiga
+            case 35...43: return .jungle
+            case 44...53: return .highlands
+            case 54...62: return .swamp
+            case 63...78: return .forest
+            default: return .plains
+            }
         }
     }
 }
