@@ -535,7 +535,7 @@ struct VoxelGameView: View {
 
                 ZStack(alignment: .bottomLeading) {
                     VirtualJoystick { vector in
-                        world.setMoveInput(forward: -vector.dy, strafe: vector.dx)
+                        world.setMoveInput(forward: Float(-vector.dy), strafe: Float(vector.dx))
                     }
                     .frame(width: 116, height: 116)
                     .padding(.leading, 10)

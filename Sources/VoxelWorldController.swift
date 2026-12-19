@@ -2196,7 +2196,6 @@ final class VoxelWorldController: NSObject, ObservableObject {
         pendingChunkQueue.append(contentsOf: orderedMissing)
         pendingChunkSet.formUnion(orderedMissing)
 
-        var generatedNewChunk = false
         if let nextChunk = pendingChunkQueue.first {
             pendingChunkQueue.removeFirst()
             pendingChunkSet.remove(nextChunk)
@@ -2204,7 +2203,6 @@ final class VoxelWorldController: NSObject, ObservableObject {
                 generateChunk(nextChunk)
                 loadedChunks.insert(nextChunk)
                 rebuildMergedChunkNode(nextChunk)
-                generatedNewChunk = true
             }
         }
 
