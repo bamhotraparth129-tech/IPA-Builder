@@ -178,17 +178,48 @@ uint64_t hashChunk(int cx, int cz, uint64_t salt) {
 Biome biomeAt(int x, int z, Dimension dim) {
     if (dim == Dimension::Hell) return Biome::Hell;
     if (dim == Dimension::Endgame) return Biome::Endgame;
-    const double fx = x * 0.085, fz = z * 0.085;
-    const double heat = std::sin(fx * 1.1 + fz * 0.4) * std::cos(fz * 0.9 - fx * 0.3);
-    const double moisture = std::cos(fx * 0.7 - fz * 1.2) + std::sin((fx + fz) * 0.5) * 0.5;
-    if (moisture < -0.72 && std::abs(heat) < 0.72) return Biome::Ocean;
-    if (moisture >= -0.72 && moisture < -0.48 && std::abs(heat) < 0.82) return Biome::Beach;
-    if (heat > 0.08 && moisture > 0.78) return Biome::Jungle;
-    if (moisture > 0.58 && heat > -0.18 && heat <= 0.32) return Biome::Swamp;
-    if (heat < -0.05 && moisture > -0.12) return Biome::Taiga;
-    if (heat > 0.32) return Biome::Desert;
-    if (heat < -0.30) return Biome::Highlands;
-    if (moisture > 0.28) return Biome::Forest;
+
+    // Large, coherent biome regions. A jittered Voronoi map gives each region
+    // one biome identity instead of mixing several high-frequency noise masks.
+    // Region centers are deterministic and independent of chunk generation order.
+    constexpr int region = 224;
+    constexpr int half = region / 2;
+    auto mix = [](uint32_t v) {
+        v ^= v >> 16; v *= 0x7feb352du;
+        v ^= v >> 15; v *= 0x846ca68bu;
+        v ^= v >> 16; return v;
+    };
+    auto cellHash = [&](int gx, int gz) {
+        const uint32_t a = mix(static_cast<uint32_t>(gx) ^ 0x9e3779b9u);
+        const uint32_t b = mix(static_cast<uint32_t>(gz) ^ 0x85ebca6bu);
+        return mix(a ^ (b + 0x27d4eb2du));
+    };
+    int bestX = 0, bestZ = 0;
+    uint64_t bestDistance = UINT64_MAX;
+    uint32_t bestHash = 0;
+    const int cellX = static_cast<int>(std::floor(static_cast<double>(x) / region));
+    const int cellZ = static_cast<int>(std::floor(static_cast<double>(z) / region));
+    for (int dz = -1; dz <= 1; ++dz) for (int dx = -1; dx <= 1; ++dx) {
+        const int gx = cellX + dx, gz = cellZ + dz;
+        const uint32_t h = cellHash(gx, gz);
+        const int sx = gx * region + half + static_cast<int>(h % 97u) - 48;
+        const int sz = gz * region + half + static_cast<int>((h >> 8) % 97u) - 48;
+        const int64_t ddx = static_cast<int64_t>(x) - sx;
+        const int64_t ddz = static_cast<int64_t>(z) - sz;
+        const uint64_t d = static_cast<uint64_t>(ddx * ddx + ddz * ddz);
+        if (d < bestDistance) { bestDistance = d; bestX = sx; bestZ = sz; bestHash = h; }
+    }
+    (void)bestX; (void)bestZ;
+    // Weighted distribution: temperate biomes are common; ocean and jungle are rarer.
+    const uint32_t biomeRoll = bestHash % 100u;
+    if (biomeRoll < 8) return Biome::Ocean;
+    if (biomeRoll < 13) return Biome::Beach;
+    if (biomeRoll < 24) return Biome::Desert;
+    if (biomeRoll < 35) return Biome::Taiga;
+    if (biomeRoll < 44) return Biome::Jungle;
+    if (biomeRoll < 54) return Biome::Highlands;
+    if (biomeRoll < 63) return Biome::Swamp;
+    if (biomeRoll < 79) return Biome::Forest;
     return Biome::Plains;
 }
 
@@ -311,7 +342,7 @@ BlockId terrainBlockAt(int x, int y, int z, Dimension dim) {
 }
 BlockId terrainBlockAt(int x, int y, int z, Dimension dim, int offX, int offZ, int oreSalt) {
     if (y < 0) return BlockId::Bedrock;
-    const Biome biome = biomeAt(x + offX, z + offZ, dim);
+    const Biome biome = biomeAt(x, z, dim);
     const int h = terrainHeight(x + offX, z + offZ, biome);
     if (y > h) {
         // Ocean water column (same rule as chunk generation).
@@ -913,7 +944,7 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
 
     for (int x = minX; x < minX + kChunkSize; ++x) {
         for (int z = minZ; z < minZ + kChunkSize; ++z) {
-            const Biome biome = biomeAt(x + seedOffX_, z + seedOffZ_, dim);
+            const Biome biome = biomeAt(x, z, dim);
             const int height = terrainHeight(x + seedOffX_, z + seedOffZ_, biome);
             for (int y = 0; y <= height; ++y) {
                 if (isPlayerModified(x, y, z)) continue;
@@ -940,13 +971,11 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
                         break;
                     case Biome::Plains:
                         if (height >= 3 && hash % 48 == 0) placeTree(g, x, height + 1, z, BlockId::Wood);
-                        if (height >= 3 && hash % 61 == 0) placeVillageHut(g, x, height + 1, z);
                         break;
                     case Biome::Highlands:
                         if (height >= 5 && hash % 24 == 0) placeTree(g, x, height + 1, z, BlockId::SpruceLog);
                         break;
                     case Biome::Taiga:
-                        if (height >= 3 && hash % 641 == 0) placeTaigaCabin(g, x, height + 1, z);
                         if (height >= 3 && hash % 13 == 0) placeTree(g, x, height + 1, z, BlockId::SpruceLog);
                         if (hash % 37 == 0 && height >= 3) g.place(x, height + 1, z, BlockId::Snow);
                         break;
@@ -956,7 +985,6 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
                         if (hash % 23 == 0 && height >= 3) g.place(x, height + 1, z, BlockId::Leaves);
                         break;
                     case Biome::Swamp:
-                        if (height >= 2 && hash % 701 == 0) placeSwampHut(g, x, height + 1, z);
                         if (height >= 2 && hash % 21 == 0) placeTree(g, x, height + 1, z, BlockId::Wood);
                         if (hash % 11 == 0 && height <= 4) {
                             const Coord c{x, height + 1, z};
@@ -967,8 +995,6 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
                         if (hash % 31 == 0 && height >= 2) g.place(x, height + 1, z, BlockId::MossyCobble);
                         break;
                     case Biome::Beach:
-                        if (height >= 2 && hash % 701 == 0) placeBeachCamp(g, x, height + 1, z);
-                        if (height >= 2 && hash % 79 == 0) g.place(x, height + 1, z, BlockId::Wood);
                         break;
                     case Biome::Hell:
                         if (height >= 4 && hash % 29 == 0) g.place(x, height + 1, z, BlockId::Glowstone);
@@ -993,9 +1019,6 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
                         else if (hash % 307 == 0) placeCrystalCavern(g, const_cast<Engine*>(this), x, z, hash);
                     }
                 }
-                if (biome != Biome::Ocean && hash % 97 == 0) {
-                    if (g.at(x, height + 1, z) == BlockId::Air) g.place(x, height + 1, z, BlockId::Chest);
-                }
             }
         }
     }
@@ -1003,25 +1026,80 @@ std::vector<Edit> Engine::generateChunkEdits(int cx, int cz, Dimension dim) cons
     if (dim == Dimension::Overworld) {
         const int structureSeed =
             std::abs(wrapMul(cx + seedOffX_, 92837111) ^ wrapMul(cz + seedOffZ_, 689287499) ^ 0x45D9F3B ^ wrapMul(seedSalt_, -1028477379));
-        const int centerX = minX + 3 + (structureSeed % 6);
-        const int centerZ = minZ + 3 + ((structureSeed / 7) % 6);
-        const Biome structureBiome = biomeAt(centerX + seedOffX_, centerZ + seedOffZ_, Dimension::Overworld);
+        const int centerX = minX + 8;
+        const int centerZ = minZ + 8;
+        const Biome structureBiome = biomeAt(centerX, centerZ, Dimension::Overworld);
         auto groundAt = [&](int gx, int gz) {
             for (int y = 20; y >= 0; --y) {
                 const BlockId b = g.at(gx, y, gz);
                 if (b != BlockId::Air && !isPassable(b)) return y;
             }
-            return terrainHeight(gx + seedOffX_, gz + seedOffZ_, biomeAt(gx + seedOffX_, gz + seedOffZ_, dim));
+            return terrainHeight(gx + seedOffX_, gz + seedOffZ_, biomeAt(gx, gz, dim));
         };
         if (structureSeed % 17 == 0) placeAbandonedMineshaft(g, centerX, centerZ, structureSeed);
         else if (structureSeed % 23 == 0) placeAmethystGeode(g, centerX, centerZ, structureSeed);
         else if (structureSeed % 29 == 0) placeUndergroundFossil(g, centerX, centerZ, structureSeed);
         else if (structureSeed % 31 == 0) placeDungeon(g, centerX, centerZ, structureSeed);
         else if (structureSeed % 37 == 0) placeRuinedPortal(g, centerX, groundAt(centerX, centerZ) + 1, centerZ, structureSeed);
-        else if (structureBiome == Biome::Desert && structureSeed % 13 == 0)
-            placeDesertWell(g, centerX, groundAt(centerX, centerZ) + 1, centerZ);
-        else if (structureBiome == Biome::Jungle && structureSeed % 19 == 0)
-            placeJungleShrine(g, centerX, groundAt(centerX, centerZ) + 1, centerZ, structureSeed);
+        // Villages are intentionally rare and are the only source of surface
+        // houses/chests. A village uses the local biome's building palette.
+        else if (structureBiome != Biome::Ocean && structureSeed % 97 == 0) {
+            const int y = groundAt(centerX, centerZ) + 1;
+            auto house = [&](int ox, int oz, BlockId wall, BlockId roof) {
+                const int bx = centerX + ox, bz = centerZ + oz;
+                for (int dx = 0; dx <= 4; ++dx) for (int dz = 0; dz <= 4; ++dz) {
+                    g.place(bx + dx, y, bz + dz, wall);
+                    g.place(bx + dx, y + 3, bz + dz, roof);
+                    const bool edge = dx == 0 || dx == 4 || dz == 0 || dz == 4;
+                    if (edge && !(dx == 2 && dz == 0)) {
+                        g.place(bx + dx, y + 1, bz + dz, wall);
+                        g.place(bx + dx, y + 2, bz + dz, roof);
+                    }
+                }
+                g.place(bx + 2, y + 1, bz, BlockId::Door);
+                g.place(bx + 1, y + 1, bz + 2, BlockId::Bed);
+                g.place(bx + 3, y + 1, bz + 2, BlockId::CraftingTable);
+                g.place(bx + 3, y + 1, bz + 3, BlockId::Furnace);
+                // Distinct silhouettes by biome, not just different wall colors.
+                if (structureBiome == Biome::Taiga || structureBiome == Biome::Highlands) {
+                    for (int dx = 0; dx <= 4; ++dx) {
+                        const int ridgeY = y + 3 + std::min(dx, 4 - dx);
+                        for (int dz = 0; dz <= 4; ++dz)
+                            g.place(bx + dx, ridgeY, bz + dz, BlockId::SprucePlanks);
+                    }
+                    g.place(bx + 2, y + 5, bz + 2, BlockId::SpruceLog);
+                } else if (structureBiome == Biome::Jungle || structureBiome == Biome::Swamp || structureBiome == Biome::Beach) {
+                    for (int dx : {0, 4}) for (int dz : {0, 4})
+                        for (int support = 1; support <= 2; ++support)
+                            g.place(bx + dx, y - support, bz + dz, BlockId::Wood);
+                    for (int dx = -1; dx <= 5; ++dx) for (int dz = -1; dz <= 5; ++dz)
+                        if (dx == -1 || dx == 5 || dz == -1 || dz == 5 || (dx + dz) % 3 == 0)
+                            g.place(bx + dx, y + 4, bz + dz, BlockId::Leaves);
+                } else if (structureBiome == Biome::Forest) {
+                    for (int dx : {0, 4}) for (int dz : {0, 4})
+                        for (int h = 1; h <= 3; ++h) g.place(bx + dx, y + h, bz + dz, BlockId::Wood);
+                } else if (structureBiome == Biome::Desert) {
+                    for (int dx = -1; dx <= 5; ++dx) for (int dz = -1; dz <= 5; ++dz)
+                        if (dx == -1 || dx == 5 || dz == -1 || dz == 5)
+                            g.place(bx + dx, y + 4, bz + dz, BlockId::Sandstone);
+                }
+            };
+            BlockId wall = BlockId::Cobblestone, roof = BlockId::Planks;
+            if (structureBiome == Biome::Desert) { wall = BlockId::Sandstone; roof = BlockId::Sand; }
+            else if (structureBiome == Biome::Taiga || structureBiome == Biome::Highlands) { wall = BlockId::SprucePlanks; roof = BlockId::SpruceLog; }
+            else if (structureBiome == Biome::Jungle || structureBiome == Biome::Swamp || structureBiome == Biome::Beach) { wall = BlockId::Wood; roof = BlockId::Leaves; }
+            else if (structureBiome == Biome::Forest) { wall = BlockId::Wood; roof = BlockId::Planks; }
+            house(-5, -5, wall, roof);
+            house(2, -5, wall, roof);
+            house(-2, 2, wall, roof);
+            for (int dx = 4; dx <= 6; ++dx) for (int dz = 3; dz <= 5; ++dz) {
+                const Coord crop{centerX + dx, y + 1, centerZ + dz};
+                g.place(crop.x, crop.y, crop.z, BlockId::Crop);
+                if (g.cropStagesOut) (*g.cropStagesOut)[crop] = 2;
+            }
+            g.place(centerX + 5, y + 1, centerZ + 4, BlockId::Water);
+            g.place(centerX, y + 1, centerZ + 4, BlockId::Chest);
+        }
     }
 
     if (cx == 0 && cz == 0) {
