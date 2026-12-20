@@ -250,8 +250,9 @@ struct InventorySheetView: View {
     var body: some View {
         NavigationStack {
             GeometryReader { proxy in
-                let slot = min((proxy.size.width - 30) / 9, 38)
-                VStack(alignment: .leading, spacing: 5) {
+                let slot = min((proxy.size.width - 58) / 9, 38)
+                ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .top, spacing: 8) {
                         VStack(spacing: 3) {
                             let armorSymbols = ["crown.fill", "shield.fill", "figure.stand", "shoe.fill"]
@@ -338,31 +339,33 @@ struct InventorySheetView: View {
                     Text("Inventory").font(.system(size: 15, design: .monospaced))
                     if selectedTab == .gear {
                         gearAndAchievementsList
+                            .frame(minHeight: 280)
                     } else {
-                        ScrollView {
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 9), spacing: 2) {
-                                ForEach(gridItems.prefix(27)) { entry in
-                                    Button { world.assignToHotbar(entry.item, slot: world.hotbarSelection) } label: {
-                                        MinecraftSlotTile(item: entry.item, quantity: entry.count,
-                                                          showQuantity: world.gameMode == .survival, isSelected: false)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .draggable(entry.item.storageToken)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 20), spacing: 2), count: 9), spacing: 2) {
+                            ForEach(gridItems.prefix(27)) { entry in
+                                Button { world.assignToHotbar(entry.item, slot: world.hotbarSelection) } label: {
+                                    MinecraftSlotTile(item: entry.item, quantity: entry.count,
+                                                      showQuantity: world.gameMode == .survival, isSelected: false)
+                                        .frame(height: slot)
                                 }
+                                .buttonStyle(.plain)
+                                .draggable(entry.item.storageToken)
                             }
-                            .padding(2)
                         }
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 9), spacing: 2) {
+                        .padding(2)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 20), spacing: 2), count: 9), spacing: 2) {
                             ForEach(0..<9, id: \.self) { index in
                                 let item = world.hotbarSlots[index]
                                 Button { world.selectHotbarSlot(index) } label: {
                                     MinecraftSlotTile(item: item, quantity: item.map { world.count(for: $0) } ?? 0,
                                                       showQuantity: world.gameMode == .survival && item != nil,
                                                       isSelected: world.hotbarSelection == index)
+                                        .frame(height: slot)
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
+                        .padding(.top, 4)
                     }
                     HStack {
                         Button("Equipment & XP") { selectedTab = .gear }.font(.caption)
@@ -370,9 +373,11 @@ struct InventorySheetView: View {
                         Text(world.gameMode.rawValue).font(.caption2.monospaced())
                     }
                 }
-                .padding(7)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
                 .background(Color(red: 0.77, green: 0.77, blue: 0.77))
                 .overlay(Rectangle().stroke(Color.black.opacity(0.8), lineWidth: 2))
+                }
             }
             .background(Color(red: 0.77, green: 0.77, blue: 0.77))
             .navigationTitle("Inventory")

@@ -2328,41 +2328,67 @@ final class VoxelWorldController: NSObject, ObservableObject {
             let spawns = self.engine.drainPendingMobSpawns()
             let loot = self.engine.drainPendingChestLoot()
             let cropStagesFound = self.engine.drainGeneratedCropStages()
-            DispatchQueue.main.async {
-                self.chunkJobsInFlight.remove(chunk)
-                for e in edits {
-                    let coord = BlockCoord(x: (e["x"] as? NSNumber)?.intValue ?? 0,
-                                           y: (e["y"] as? NSNumber)?.intValue ?? 0,
-                                           z: (e["z"] as? NSNumber)?.intValue ?? 0)
-                    let name = e["t"] as? String ?? ""
-                    if name.isEmpty { self.applyMirroredEdit(coord, nil) }
-                    else if let type = BlockType(rawValue: name) { self.applyMirroredEdit(coord, type) }
+
+            // Pre-parse NSDictionary/NSNumber/String payloads off the main thread
+            // so applying the chunk on the main run loop avoids long frame hangs.
+            var parsedEdits: [(BlockCoord, BlockType?)] = []
+            parsedEdits.reserveCapacity(edits.count)
+            for e in edits {
+                let coord = BlockCoord(x: (e["x"] as? NSNumber)?.intValue ?? 0,
+                                       y: (e["y"] as? NSNumber)?.intValue ?? 0,
+                                       z: (e["z"] as? NSNumber)?.intValue ?? 0)
+                let name = e["t"] as? String ?? ""
+                if name.isEmpty {
+                    parsedEdits.append((coord, nil))
+                } else if let type = BlockType(rawValue: name) {
+                    parsedEdits.append((coord, type))
                 }
-                for e in cropStagesFound {
-                    let coord = BlockCoord(x: (e["x"] as? NSNumber)?.intValue ?? 0,
-                                           y: (e["y"] as? NSNumber)?.intValue ?? 0,
-                                           z: (e["z"] as? NSNumber)?.intValue ?? 0)
-                    self.cropStages[coord] = (e["stage"] as? NSNumber)?.intValue ?? 0
+            }
+            var parsedCrops: [(BlockCoord, Int)] = []
+            parsedCrops.reserveCapacity(cropStagesFound.count)
+            for e in cropStagesFound {
+                let coord = BlockCoord(x: (e["x"] as? NSNumber)?.intValue ?? 0,
+                                       y: (e["y"] as? NSNumber)?.intValue ?? 0,
+                                       z: (e["z"] as? NSNumber)?.intValue ?? 0)
+                parsedCrops.append((coord, (e["stage"] as? NSNumber)?.intValue ?? 0))
+            }
+            var parsedLoot: [(String, [String: Int])] = []
+            parsedLoot.reserveCapacity(loot.count)
+            for e in loot {
+                let x = (e["x"] as? NSNumber)?.intValue ?? 0
+                let y = (e["y"] as? NSNumber)?.intValue ?? 0
+                let z = (e["z"] as? NSNumber)?.intValue ?? 0
+                if let items = e["items"] as? [String: NSNumber] {
+                    parsedLoot.append(("\(x),\(y),\(z)", items.mapValues { $0.intValue }))
                 }
-                for e in loot {
-                    let x = (e["x"] as? NSNumber)?.intValue ?? 0
-                    let y = (e["y"] as? NSNumber)?.intValue ?? 0
-                    let z = (e["z"] as? NSNumber)?.intValue ?? 0
-                    let key = "\(x),\(y),\(z)"
-                    if self.chestStorage[key] == nil, let items = e["items"] as? [String: NSNumber] {
-                        self.chestStorage[key] = items.mapValues { $0.intValue }
-                    }
-                }
-                for s in spawns {
-                    guard self.mobs.count < 48 else { break }
-                    let kindName = s["kind"] as? String ?? "Sheep"
-                    guard let kind = MobKind(rawValue: kindName) else { continue }
+            }
+            var parsedElderSpawns: [SIMD3<Float>] = []
+            for s in spawns {
+                let kindName = s["kind"] as? String ?? "Sheep"
+                if kindName == MobKind.guardian.rawValue, (s["elder"] as? NSNumber)?.boolValue == true {
                     let pos = SIMD3<Float>((s["x"] as? NSNumber)?.floatValue ?? 0,
                                            (s["y"] as? NSNumber)?.floatValue ?? 0,
                                            (s["z"] as? NSNumber)?.floatValue ?? 0)
-                    if kind == .guardian, (s["elder"] as? NSNumber)?.boolValue == true {
-                        self.spawnElderGuardian(at: pos)
+                    parsedElderSpawns.append(pos)
+                }
+            }
+            DispatchQueue.main.async {
+                self.chunkJobsInFlight.remove(chunk)
+                self.blocks.reserveCapacity(self.blocks.count + parsedEdits.count)
+                for (coord, type) in parsedEdits {
+                    self.applyMirroredEdit(coord, type)
+                }
+                for (coord, stage) in parsedCrops {
+                    self.cropStages[coord] = stage
+                }
+                for (key, items) in parsedLoot {
+                    if self.chestStorage[key] == nil {
+                        self.chestStorage[key] = items
                     }
+                }
+                for pos in parsedElderSpawns {
+                    guard self.mobs.count < 48 else { break }
+                    self.spawnElderGuardian(at: pos)
                 }
                 self.loadedChunks.insert(chunk)
                 if self.streamDesired.contains(chunk) {
@@ -5154,7 +5180,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
 
         // Individual special-block nodes can number in the thousands. Rechecking
         // every node at render frequency caused avoidable frame stalls.
-        if time - lastBlockVisibilityUpdateTime >= 1.00 {
+        if time - lastBlockVisibilityUpdateTime >= 2.00 {
             lastBlockVisibilityUpdateTime = time
             let viewSq = maxViewDistance * maxViewDistance
             for (coord, node) in blockNodes {
