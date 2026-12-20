@@ -21,7 +21,7 @@ struct VoxelSceneView: UIViewRepresentable {
         view.delegate = nil
         view.isPlaying = true
         view.loops = true
-        view.preferredFramesPerSecond = 30
+        view.preferredFramesPerSecond = 60
         view.antialiasingMode = .none
         view.rendersContinuously = true
         view.backgroundColor = UIColor(red: 0.53, green: 0.78, blue: 0.98, alpha: 1.0)
@@ -70,7 +70,7 @@ struct VoxelSceneView: UIViewRepresentable {
         func startDisplayLink() {
             guard displayLink == nil else { return }
             let link = CADisplayLink(target: self, selector: #selector(tickGameLoop(_:)))
-            link.preferredFramesPerSecond = 30
+            link.preferredFramesPerSecond = 60
             link.add(to: .main, forMode: .common)
             displayLink = link
         }

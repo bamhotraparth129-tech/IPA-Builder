@@ -490,28 +490,24 @@ struct MinecraftSlotTile: View {
     let isSelected: Bool
 
     var body: some View {
-        GeometryReader { geo in
-            let side = min(geo.size.width, geo.size.height)
-            let iconSize = max(10, side * 0.38)
-            ZStack(alignment: .bottomTrailing) {
-                Color(red: 0.545, green: 0.545, blue: 0.545)
-                if let item {
-                    Image(uiImage: item.previewImage)
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: iconSize, height: iconSize)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity((showQuantity && quantity <= 0) ? 0.35 : 1.0)
-                }
-                if showQuantity && item != nil && quantity > 0 {
-                    Text("\(quantity)")
-                        .font(.system(size: 10, weight: .black, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black, radius: 1, x: 1, y: 1)
-                        .padding(.trailing, 3)
-                        .padding(.bottom, 2)
-                }
+        ZStack(alignment: .bottomTrailing) {
+            Color(red: 0.545, green: 0.545, blue: 0.545)
+            if let item {
+                Image(uiImage: item.previewImage)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(13)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity((showQuantity && quantity <= 0) ? 0.35 : 1.0)
+            }
+            if showQuantity && item != nil && quantity > 0 {
+                Text("\(quantity)")
+                    .font(.system(size: 10, weight: .black, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 1, x: 1, y: 1)
+                    .padding(.trailing, 3)
+                    .padding(.bottom, 2)
             }
         }
         .aspectRatio(1, contentMode: .fit)

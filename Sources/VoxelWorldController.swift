@@ -1626,35 +1626,51 @@ final class VoxelWorldController: NSObject, ObservableObject {
                   let positionsData = group["positions"], let uvsData = group["uvs"],
                   let indicesData = group["indices"] else { continue }
             let type = BlockType.allCases[idx]
-            let flatPos = floatArray(positionsData)
-            let flatUV = floatArray(uvsData)
-            let flatIdx = uint32Array(indicesData)
-            guard !flatIdx.isEmpty else { continue }
-            var vertices: [SCNVector3] = []
-            vertices.reserveCapacity(flatPos.count / 3)
-            var i = 0
-            while i + 2 < flatPos.count { vertices.append(SCNVector3(flatPos[i], flatPos[i + 1], flatPos[i + 2])); i += 3 }
-            var coords: [CGPoint] = []
-            coords.reserveCapacity(flatUV.count / 2)
-            var j = 0
-            while j + 1 < flatUV.count { coords.append(CGPoint(x: CGFloat(flatUV[j]), y: CGFloat(flatUV[j + 1]))); j += 2 }
-            var normals: [SCNVector3] = []
-            if let normalsData = group["normals"] {
-                let flatN = floatArray(normalsData)
-                normals.reserveCapacity(flatN.count / 3)
-                var n = 0
-                while n + 2 < flatN.count { normals.append(SCNVector3(flatN[n], flatN[n + 1], flatN[n + 2])); n += 3 }
+            let vertexCount = positionsData.count / 12
+            let uvCount = uvsData.count / 8
+            let triCount = indicesData.count / 12
+            guard vertexCount > 0, uvCount == vertexCount, triCount > 0 else { continue }
+            let posSource = SCNGeometrySource(
+                data: positionsData,
+                semantic: .vertex,
+                vectorCount: vertexCount,
+                usesFloatComponents: true,
+                componentsPerVector: 3,
+                bytesPerComponent: 4,
+                dataOffset: 0,
+                dataStride: 12
+            )
+            let uvSource = SCNGeometrySource(
+                data: uvsData,
+                semantic: .texcoord,
+                vectorCount: uvCount,
+                usesFloatComponents: true,
+                componentsPerVector: 2,
+                bytesPerComponent: 4,
+                dataOffset: 0,
+                dataStride: 8
+            )
+            var sources: [SCNGeometrySource] = [posSource, uvSource]
+            if let normalsData = group["normals"], normalsData.count / 12 == vertexCount {
+                let normSource = SCNGeometrySource(
+                    data: normalsData,
+                    semantic: .normal,
+                    vectorCount: vertexCount,
+                    usesFloatComponents: true,
+                    componentsPerVector: 3,
+                    bytesPerComponent: 4,
+                    dataOffset: 0,
+                    dataStride: 12
+                )
+                sources.append(normSource)
             }
-            let indices: [Int32] = flatIdx.map { Int32(clamping: $0) }
-            let indexData = indices.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
-            // primitiveCount = number of TRIANGLES (indices/3), not index count.
-            // Passing indices.count read past the buffer -> spike triangles.
-            let element = SCNGeometryElement(data: indexData, primitiveType: .triangles, primitiveCount: indices.count / 3, bytesPerIndex: MemoryLayout<Int32>.stride)
-            var sources = [SCNGeometrySource(vertices: vertices),
-                           SCNGeometrySource(textureCoordinates: coords)]
-            if normals.count == vertices.count, !normals.isEmpty {
-                sources.append(SCNGeometrySource(normals: normals))
-            }
+            // primitiveCount = number of TRIANGLES (3 * UInt32 = 12 bytes per triangle).
+            let element = SCNGeometryElement(
+                data: indicesData,
+                primitiveType: .triangles,
+                primitiveCount: triCount,
+                bytesPerIndex: 4
+            )
             let geometry = SCNGeometry(sources: sources, elements: [element])
             let matKey = blockKey.intValue
             let material: SCNMaterial
@@ -4651,7 +4667,6 @@ final class VoxelWorldController: NSObject, ObservableObject {
         poweredRedstoneLamps.remove(coord)
         extendedPistons.remove(coord)
         cropStages.removeValue(forKey: coord)
-        applyMirroredEdit(coord, nil)
         engine.applyLocalEdit(x: coord.x, y: coord.y, z: coord.z, typeName: "")
         markChunkMeshDirty(coord)
     }
@@ -4714,8 +4729,10 @@ final class VoxelWorldController: NSObject, ObservableObject {
 
     private func flushPendingSave() {
         guard savePending else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastSaveEnqueueTime >= 1.5 else { return }
         savePending = false
-        lastSaveEnqueueTime = ProcessInfo.processInfo.systemUptime
+        lastSaveEnqueueTime = now
         performSaveWorld()
     }
 
