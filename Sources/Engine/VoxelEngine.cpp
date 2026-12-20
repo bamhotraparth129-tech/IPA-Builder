@@ -224,25 +224,50 @@ Biome biomeAt(int x, int z, Dimension dim) {
 }
 
 int terrainHeight(int x, int z, Biome biome) {
-    const double fx = x, fz = z;
-    const double baseWave = std::sin(fx * 0.22) * std::cos(fz * 0.22) * 1.8 +
-                            std::sin((fx + fz) * 0.11) * 1.2;
-    double rawD = 0;
-    switch (biome) {
-        case Biome::Ocean:     rawD = std::round(64.0 + baseWave * 0.28); break;
-        case Biome::Beach:     rawD = std::round(65.0 + baseWave * 0.24); break;
-        case Biome::Swamp:     rawD = std::round(65.0 + baseWave * 0.22); break;
-        case Biome::Taiga:     rawD = std::round(68.0 + baseWave * 1.05); break;
-        case Biome::Jungle:    rawD = std::round(69.0 + baseWave * 1.15); break;
-        case Biome::Plains:    rawD = std::round(67.0 + baseWave * 0.75); break;
-        case Biome::Desert:    rawD = std::round(66.0 + std::sin(fx * 0.028 + fz * 0.014) * 2.3); break;
-        case Biome::Forest:    rawD = std::round(68.0 + baseWave); break;
-        case Biome::Highlands: rawD = std::round(70.0 + std::abs(std::cos(fx * 0.019) * std::sin(fz * 0.019)) * 5.0 + baseWave * 0.6); break;
-        case Biome::Hell:      rawD = std::round(67.0 + std::abs(std::sin(fx * 0.027 - fz * 0.019)) * 3.8 + baseWave * 0.7); break;
-        case Biome::Endgame:   rawD = std::round(67.0 + std::cos(fx * 0.017) * std::cos(fz * 0.017) * 2.5); break;
+    if (biome == Biome::Hell) {
+        const int h = static_cast<int>(std::round(67.0 + std::abs(std::sin(x * 0.027 - z * 0.019)) * 3.8));
+        return std::max(61, std::min(78, h));
     }
-    const int raw = static_cast<int>(rawD);
-    return std::max(61, std::min(78, raw));
+    if (biome == Biome::Endgame) {
+        const int h = static_cast<int>(std::round(67.0 + std::cos(x * 0.017) * std::cos(z * 0.017) * 2.5));
+        return std::max(61, std::min(78, h));
+    }
+    // Match the Swift terrain profile blend: broad sampling smooths biome
+    // boundaries without flattening hills and valleys inside each biome.
+    const double fx = x, fz = z;
+    const double broad = std::sin(fx * 0.22) * std::cos(fz * 0.22) * 1.8
+                       + std::sin((fx + fz) * 0.11) * 1.2;
+    const double rolling = std::sin(fx * 0.028 + fz * 0.014) * 1.15;
+    double weightedBase = 0.0, weightedAmplitude = 0.0, totalWeight = 0.0;
+    for (int dz = -48; dz <= 48; dz += 24) {
+        for (int dx = -48; dx <= 48; dx += 24) {
+            const Biome sample = biomeAt(x + dx, z + dz, Dimension::Overworld);
+            double base = 67.0, amplitude = 0.75;
+            switch (sample) {
+                case Biome::Ocean: base = 64; amplitude = 0.25; break;
+                case Biome::Beach: base = 65; amplitude = 0.28; break;
+                case Biome::Swamp: base = 65; amplitude = 0.30; break;
+                case Biome::Taiga: base = 67; amplitude = 0.55; break;
+                case Biome::Jungle: base = 67; amplitude = 0.55; break;
+                case Biome::Plains: base = 67; amplitude = 0.45; break;
+                case Biome::Desert: base = 67; amplitude = 0.50; break;
+                case Biome::Forest: base = 67; amplitude = 0.55; break;
+                case Biome::Highlands: base = 67; amplitude = 0.65; break;
+                case Biome::Hell: base = 67; amplitude = 0.90; break;
+                case Biome::Endgame: base = 67; amplitude = 0.75; break;
+            }
+            const double distance2 = static_cast<double>(dx * dx + dz * dz);
+            const double weight = 1.0 / (1.0 + distance2 / 1800.0);
+            weightedBase += base * weight;
+            weightedAmplitude += amplitude * weight;
+            totalWeight += weight;
+        }
+    }
+    const double blendedBase = weightedBase / totalWeight;
+    const double blendedAmplitude = weightedAmplitude / totalWeight;
+    const int raw = static_cast<int>(std::round(blendedBase + broad * blendedAmplitude
+                                                + rolling * 0.25));
+    return std::max(63, std::min(70, raw));
 }
 
 bool isCavePocket(int x, int y, int z, int surfaceHeight) {
@@ -1309,6 +1334,7 @@ PlayerStepOutput Engine::stepPlayer(const PlayerStepInput& in,
         vy -= 15.0f * in.dt;
     }
 
+    constexpr float kMinPlayerEyeY = -64.0f + 1.0f + 1.65f; // top of bedrock layer (Y=-64) plus eye height
     const float nextEyeY = py + vy * in.dt;
     const float nextFeetY = nextEyeY - 1.65f;
     bool landed = false;
@@ -1325,11 +1351,16 @@ PlayerStepOutput Engine::stepPlayer(const PlayerStepInput& in,
             vy = 0;
             landed = true;
             if (below == BlockId::Magma) out.magmaHazard = true;
+        } else if (nextEyeY <= kMinPlayerEyeY) {
+            py = kMinPlayerEyeY;
+            vy = 0;
+            hasFall = false;
+            landed = true;
         } else {
-            py = std::max(2.2f, nextEyeY);
+            py = nextEyeY;
         }
     } else {
-        py = std::max(2.2f, nextEyeY);
+        py = std::max(kMinPlayerEyeY, nextEyeY);
     }
 
     out.x = px; out.y = py; out.z = pz; out.vy = vy;
