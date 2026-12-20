@@ -44,7 +44,8 @@ final class VoxelWorldController: NSObject, ObservableObject {
     @Published var activeDimension: GameDimension = .overworld
     @Published var currentBiome: BiomeType = .plains
     @Published var discoveredBiomes: Set<String> = []
-    @Published var coordsText: String = "X: 0  Y: 7  Z: 6"
+    @Published var coordsText: String = "XYZ: 0.5 / 7.4 / 6.5"
+    @Published var currentFPS: Int = 0
     @Published var health: Int = 20
     @Published var hunger: Int = 20
     @Published var oxygen: Int = 10
@@ -234,6 +235,8 @@ final class VoxelWorldController: NSObject, ObservableObject {
     private var pitch: Float = -0.15
     private var moveInput = SIMD2<Float>(0, 0)
     private var lastFrameTime: TimeInterval?
+    private var fpsFrameCount: Int = 0
+    private var fpsWindowStartTime: TimeInterval = 0
     // Keep SwiftUI/state publication work off the 60 FPS render cadence.
     private var lastMainThreadUpdateTime: TimeInterval = 0
     // Expensive world maintenance is deliberately rate-limited independently
@@ -2889,24 +2892,52 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     private func terrainHeight(x: Int, z: Int, biome: BiomeType) -> Int {
+        if biome == .hell {
+            return max(61, min(78, Int(round(67.0 + abs(sin(Float(x) * 0.027 - Float(z) * 0.019)) * 3.8))))
+        }
+        if biome == .endgame {
+            return max(61, min(78, Int(round(67.0 + cos(Float(x) * 0.017) * cos(Float(z) * 0.017) * 2.5))))
+        }
+        // Blend biome terrain profiles over a wide neighborhood. This keeps each
+        // biome recognizable while preventing abrupt height steps at borders.
         let fx = Float(x)
         let fz = Float(z)
-        let baseWave = sin(fx * 0.22) * cos(fz * 0.22) * 1.8 + sin((fx + fz) * 0.11) * 1.2
-        let raw: Int
-        switch biome {
-        case .ocean: raw = Int(round(64.0 + baseWave * 0.28))
-        case .beach: raw = Int(round(65.0 + baseWave * 0.24))
-        case .swamp: raw = Int(round(65.0 + baseWave * 0.22))
-        case .taiga: raw = Int(round(68.0 + baseWave * 1.05))
-        case .jungle: raw = Int(round(69.0 + baseWave * 1.15))
-        case .plains: raw = Int(round(67.0 + baseWave * 0.75))
-        case .desert: raw = Int(round(66.0 + sin(fx * 0.028 + fz * 0.014) * 2.3))
-        case .forest: raw = Int(round(68.0 + baseWave))
-        case .highlands: raw = Int(round(70.0 + abs(cos(fx * 0.019) * sin(fz * 0.019)) * 5.0 + baseWave * 0.6))
-        case .hell: raw = Int(round(67.0 + abs(sin(fx * 0.027 - fz * 0.019)) * 3.8 + baseWave * 0.7))
-        case .endgame: raw = Int(round(67.0 + cos(fx * 0.017) * cos(fz * 0.017) * 2.5))
+        let broad = sin(fx * 0.22) * cos(fz * 0.22) * 1.8
+                  + sin((fx + fz) * 0.11) * 1.2
+        let rolling = sin(fx * 0.028 + fz * 0.014) * 1.15
+        var weightedBase: Float = 0
+        var weightedAmplitude: Float = 0
+        var totalWeight: Float = 0
+        for dz in stride(from: -48, through: 48, by: 24) {
+            for dx in stride(from: -48, through: 48, by: 24) {
+                let sampleBiome = BiomeType.biomeAt(x: x + dx, z: z + dz, dimension: activeDimension)
+                let distance2 = Float(dx * dx + dz * dz)
+                let weight = 1.0 / (1.0 + distance2 / 1800.0)
+                let base: Float
+                let amplitude: Float
+                switch sampleBiome {
+                case .ocean: base = 64; amplitude = 0.25
+                case .beach: base = 65; amplitude = 0.28
+                case .swamp: base = 65; amplitude = 0.30
+                case .taiga: base = 67; amplitude = 0.55
+                case .jungle: base = 67; amplitude = 0.55
+                case .plains: base = 67; amplitude = 0.45
+                case .desert: base = 67; amplitude = 0.50
+                case .forest: base = 67; amplitude = 0.55
+                case .highlands: base = 67; amplitude = 0.65
+                case .hell: base = 67; amplitude = 0.90
+                case .endgame: base = 67; amplitude = 0.75
+                }
+                weightedBase += base * weight
+                weightedAmplitude += amplitude * weight
+                totalWeight += weight
+            }
         }
-        return max(61, min(78, raw))
+        let blendedBase = weightedBase / max(totalWeight, 0.001)
+        let blendedAmplitude = weightedAmplitude / max(totalWeight, 0.001)
+        let detail = broad * blendedAmplitude + rolling * 0.25
+        let raw = Int(round(blendedBase + detail))
+        return max(63, min(70, raw))
     }
 
     private func setGeneratedBlock(_ coord: BlockCoord, type: BlockType) {
@@ -4823,9 +4854,10 @@ final class VoxelWorldController: NSObject, ObservableObject {
 
     private func syncPlayerHUD() {
         let ix = Int(floor(playerPos.x))
-        let iy = Int(floor(playerPos.y - 1.5))
         let iz = Int(floor(playerPos.z))
-        coordsText = "X: \(ix)  Y: \(iy)  Z: \(iz)"
+        let feetY = playerPos.y - 1.65
+        let updatedCoords = String(format: "XYZ: %.1f / %.1f / %.1f", playerPos.x, feetY, playerPos.z)
+        if coordsText != updatedCoords { coordsText = updatedCoords }
         currentBiome = BiomeType.biomeAt(x: ix, z: iz, dimension: activeDimension)
         if activeDimension == .overworld {
             let newlyDiscovered = discoveredBiomes.insert(currentBiome.rawValue).inserted
@@ -4894,11 +4926,28 @@ final class VoxelWorldController: NSObject, ObservableObject {
     // avoids the main-thread/render-queue lock cycle seen in the iOS hang report.
     func updateGameFrame(atTime time: TimeInterval) {
         guard Thread.isMainThread else { return }
-        if gameplaySuspended || isWorldLoading { lastFrameTime = time; return }
+        if gameplaySuspended || isWorldLoading {
+            lastFrameTime = time
+            fpsWindowStartTime = 0
+            fpsFrameCount = 0
+            return
+        }
         reconcileHotbarInventory()
         let dt: Float
         if let prev = lastFrameTime { dt = min(0.05, max(0.001, Float(time - prev))) } else { dt = 0.016 }
         lastFrameTime = time
+        if fpsWindowStartTime == 0 {
+            fpsWindowStartTime = time
+            fpsFrameCount = 0
+        }
+        fpsFrameCount += 1
+        let fpsElapsed = time - fpsWindowStartTime
+        if fpsElapsed >= 0.5 {
+            let measured = max(0, Int((Double(fpsFrameCount) / fpsElapsed).rounded()))
+            if currentFPS != measured { currentFPS = measured }
+            fpsWindowStartTime = time
+            fpsFrameCount = 0
+        }
         if time - lastSensorUpdateTime >= 0.12 {
             lastSensorUpdateTime = time
             updateRedstoneSensors(at: time)
@@ -5046,6 +5095,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
             verticalVelocity -= 15.0 * dt
         }
 
+        let minPlayerEyeY: Float = -64.0 + 1.0 + 1.65 // top of bedrock layer (Y=-64) plus eye height
         let nextEyeY = playerPos.y + verticalVelocity * dt
         let nextFeetY = nextEyeY - 1.65
         if verticalVelocity < 0 {
@@ -5064,11 +5114,15 @@ final class VoxelWorldController: NSObject, ObservableObject {
                 } else {
                     hazardTimer = 0
                 }
+            } else if nextEyeY <= minPlayerEyeY {
+                playerPos.y = minPlayerEyeY
+                verticalVelocity = 0
+                fallStartY = nil
             } else {
-                playerPos.y = max(2.2, nextEyeY)
+                playerPos.y = nextEyeY
             }
         } else {
-            playerPos.y = max(2.2, nextEyeY)
+            playerPos.y = max(minPlayerEyeY, nextEyeY)
         }
 
         }

@@ -179,7 +179,7 @@ struct MinervaSettingsView: View {
                     Toggle("Fancy foliage preference", isOn: $fancyLeaves)
                     Toggle("View bobbing preference", isOn: $viewBobbing)
                     Toggle("Screen shake", isOn: $screenShake)
-                    Toggle("Show FPS counter preference", isOn: $showFPS)
+                    Toggle("Show FPS counter", isOn: $showFPS)
                 }
                 Section("Controls") {
                     Button("Switch camera perspective") { world.toggleCameraMode() }
@@ -397,6 +397,8 @@ struct VoxelGameView: View {
     @State private var isShowingHowToPlay = false
     @State private var isShowingPauseMenu = false
     @State private var isShowingWorldSettings = false
+    @AppStorage("minerva.showCoordinates") private var showCoordinates = true
+    @AppStorage("minerva.showFPS") private var showFPS = false
 
     var body: some View {
         Group {
@@ -449,44 +451,65 @@ struct VoxelGameView: View {
                 .allowsHitTesting(false)
 
             VStack(spacing: 7) {
-                // Fixed top bar (Minecraft-style): Pause, Inventory, Craft only.
-                // Scrolling disabled so buttons can never slide with a swipe.
-                ScrollView(.horizontal, showsIndicators: false) {
+                // Fixed top bar (Minecraft-style): Pause, Inventory, Craft plus optional XYZ / FPS HUD badges.
+                HStack(alignment: .top, spacing: 8) {
                     HStack(spacing: 8) {
-                    Button {
-                        world.pauseGame()
-                        isShowingPauseMenu = true
-                    } label: {
-                        Image(systemName: "pause.fill")
-                            .font(.caption.bold())
-                            .foregroundStyle(.white)
-                            .padding(8)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                    .accessibilityLabel("Pause")
+                        Button {
+                            world.pauseGame()
+                            isShowingPauseMenu = true
+                        } label: {
+                            Image(systemName: "pause.fill")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                                .padding(8)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .accessibilityLabel("Pause")
 
-                    Button { world.showInventorySheet = true } label: {
-                        Image(systemName: "backpack.fill")
-                            .font(.caption.bold())
-                            .foregroundStyle(.white)
-                            .padding(8)
-                            .background(.ultraThinMaterial, in: Circle())
+                        Button { world.showInventorySheet = true } label: {
+                            Image(systemName: "backpack.fill")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                                .padding(8)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+
+                        Button { world.showCraftSheet = true } label: {
+                            Image(systemName: "hammer.fill")
+                                .font(.caption.bold())
+                                .foregroundStyle(.yellow)
+                                .padding(8)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
                     }
 
-                    Button { world.showCraftSheet = true } label: {
-                        Image(systemName: "hammer.fill")
-                            .font(.caption.bold())
-                            .foregroundStyle(.yellow)
-                            .padding(8)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
+                    Spacer(minLength: 8)
+
+                    if showCoordinates || showFPS {
+                        VStack(alignment: .trailing, spacing: 3) {
+                            if showCoordinates {
+                                Text(world.coordsText)
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                            }
+                            if showFPS {
+                                Text("\(world.currentFPS) FPS")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                            }
+                        }
+                        .allowsHitTesting(false)
                     }
                 }
-                .scrollDisabled(true)
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14)
                 .padding(.top, 18)
-                .frame(height: 56, alignment: .top)
+                .frame(height: 58, alignment: .top)
 
                 // Fixed-height status area: content changes never shift layout.
                 VStack(spacing: 4) {
@@ -777,13 +800,13 @@ private struct HotbarSlotButton: View {
                         .interpolation(.none)
                         .resizable()
                         .scaledToFit()
-                        .padding(5)
+                        .frame(width: 16, height: 16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .opacity((showQuantity && quantity <= 0) ? 0.35 : 1.0)
                 }
                 if showQuantity && item != nil && quantity > 0 {
                     Text(String(quantity))
-                        .font(.system(size: 9, weight: .black, design: .monospaced))
+                        .font(.system(size: 10, weight: .black, design: .monospaced))
                         .foregroundStyle(Color.white)
                         .shadow(color: .black, radius: 1, x: 1, y: 1)
                         .padding(.trailing, 2)
