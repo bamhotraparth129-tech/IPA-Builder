@@ -1075,7 +1075,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
             for _ in 0..<max(0, leftover) { dropBlockAtPlayer(recipe.output) }
             statusMessage = "Crafted \(recipe.outputCount)× \(recipe.output.rawValue)"
         }
-        SoundEngine.shared.play(.craft)
+        SoundEngine.shared.play(.pickup)
         saveWorld()
     }
 
