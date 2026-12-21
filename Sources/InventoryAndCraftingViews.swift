@@ -188,6 +188,8 @@ struct InventorySheetView: View {
     @State private var selectedTab: InventoryTab = .all
     @State private var searchText: String = ""
     @State private var personalCraftGrid: [BlockType?] = Array(repeating: nil, count: 4)
+    @State private var showRecipeBook: Bool = false
+    @State private var ghostRecipe: CraftRecipe? = nil
 
     private let columns = Array(repeating: GridItem(.flexible(minimum: 24, maximum: 44), spacing: 3), count: 9)
 
@@ -244,7 +246,25 @@ struct InventorySheetView: View {
                 }
             }
         }
-        return out
+        return out.filter { !world.isInHotbar($0.item) }
+    }
+
+    private func ghost2x2Pattern(for recipe: CraftRecipe?) -> [BlockType?]? {
+        guard let recipe else { return nil }
+        let pat = ClassicCraftingPatterns.pattern(for: recipe)
+        let pts = (0..<9).compactMap { i -> (Int, Int, BlockType)? in
+            guard let t = pat[i] else { return nil }
+            return (i % 3, i / 3, t)
+        }
+        guard !pts.isEmpty else { return nil }
+        let minX = pts.map(\.0).min()!, maxX = pts.map(\.0).max()!
+        let minY = pts.map(\.1).min()!, maxY = pts.map(\.1).max()!
+        guard (maxX - minX) <= 1 && (maxY - minY) <= 1 else { return nil }
+        var grid: [BlockType?] = [nil, nil, nil, nil]
+        for (x, y, t) in pts {
+            grid[(y - minY) * 2 + (x - minX)] = t
+        }
+        return grid
     }
 
     // Classic Minecraft panel colors
@@ -279,9 +299,11 @@ struct InventorySheetView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let maxSlotByW = (proxy.size.width - 40) / 9.2
+            let widthDivisor: CGFloat = showRecipeBook ? 16.5 : 9.2
+            let maxSlotByW = (proxy.size.width - 48) / widthDivisor
             let maxSlotByH = (proxy.size.height - 52) / 9.0
-            let slot = max(24, min(maxSlotByW, maxSlotByH, 36))
+            let slot = max(22, min(maxSlotByW, maxSlotByH, 36))
+            let ghost2x2 = ghost2x2Pattern(for: ghostRecipe)
             let panelWidth = slot * 9 + 14
             let armorLabels = ["Helmet", "Chestplate", "Leggings", "Boots"]
             let currentEntries = Array(gridItems.prefix(27))
@@ -311,7 +333,7 @@ struct InventorySheetView: View {
                             .padding(.vertical, 5)
                             .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
                     }
-                    .frame(maxWidth: max(panelWidth, 320))
+                    .frame(maxWidth: showRecipeBook ? min(proxy.size.width - 28, panelWidth * 1.9) : max(panelWidth, 320))
 
                     if selectedTab == .gear {
                         NavigationStack {
@@ -320,6 +342,14 @@ struct InventorySheetView: View {
                         .frame(maxWidth: 520, maxHeight: proxy.size.height - 64)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     } else {
+                        HStack(alignment: .top, spacing: 6) {
+                            if showRecipeBook {
+                                ClassicRecipeBookPanel(
+                                    world: world,
+                                    slot: slot,
+                                    selectedRecipe: $ghostRecipe
+                                )
+                            }
                         // Classic Minecraft inventory window
                         VStack(alignment: .leading, spacing: slot * 0.22) {
                             // Top row: 4 armor slots | black player preview | shield offhand | 2x2 Crafting + arrow + output + recipe book
@@ -426,6 +456,18 @@ struct InventorySheetView: View {
                                                                         .resizable()
                                                                         .scaledToFit()
                                                                         .padding(slot * 0.22)
+                                                                } else if let ghostBlock = ghost2x2?[index] {
+                                                                    let hasIt = world.gameMode == .creative || world.count(for: ghostBlock) > 0
+                                                                    Image(uiImage: ghostBlock.previewImage)
+                                                                        .interpolation(.none)
+                                                                        .resizable()
+                                                                        .scaledToFit()
+                                                                        .padding(slot * 0.22)
+                                                                        .opacity(0.45)
+                                                                        .overlay(
+                                                                            Rectangle()
+                                                                                .stroke(hasIt ? Color.green.opacity(0.75) : Color.red.opacity(0.75), lineWidth: 1.5)
+                                                                        )
                                                                 }
                                                             }
                                                             .frame(width: slot, height: slot)
@@ -471,24 +513,29 @@ struct InventorySheetView: View {
                                         .buttonStyle(.plain)
                                     }
 
-                                    // Recipe book button below the 2x2 crafting grid (opens full crafting sheet)
-                                    Button {
-                                        dismiss()
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                                            world.showCraftSheet = true
+                                    // Recipe book button below the 2x2 crafting grid (toggles Recipe Book panel)
+                                    HStack(spacing: 4) {
+                                        Button {
+                                            showRecipeBook.toggle()
+                                        } label: {
+                                            ZStack {
+                                                RoundedRectangle(cornerRadius: 4)
+                                                    .fill(showRecipeBook ? Color(red: 0.68, green: 0.82, blue: 0.68) : panelFill)
+                                                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.black.opacity(0.65), lineWidth: 1.5))
+                                                Image(systemName: "book.closed.fill")
+                                                    .font(.system(size: slot * 0.44, weight: .bold))
+                                                    .foregroundStyle(Color(red: 0.22, green: 0.62, blue: 0.22))
+                                            }
+                                            .frame(width: slot * 1.05, height: slot * 0.88)
                                         }
-                                    } label: {
-                                        ZStack {
-                                            RoundedRectangle(cornerRadius: 4)
-                                                .fill(panelFill)
-                                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.black.opacity(0.65), lineWidth: 1.5))
-                                            Image(systemName: "book.closed.fill")
-                                                .font(.system(size: slot * 0.44, weight: .bold))
-                                                .foregroundStyle(Color(red: 0.22, green: 0.62, blue: 0.22))
+                                        .buttonStyle(.plain)
+                                        if let gr = ghostRecipe, ghost2x2 == nil {
+                                            Text("3×3 Table")
+                                                .font(.system(size: max(8, slot * 0.24), weight: .bold, design: .monospaced))
+                                                .foregroundStyle(Color(red: 0.65, green: 0.16, blue: 0.16))
+                                                .accessibilityLabel("\(gr.title) needs a crafting table")
                                         }
-                                        .frame(width: slot * 1.05, height: slot * 0.88)
                                     }
-                                    .buttonStyle(.plain)
                                     .padding(.top, slot * 0.22)
                                 }
                             }
@@ -527,7 +574,13 @@ struct InventorySheetView: View {
                             HStack(spacing: 0) {
                                 ForEach(0..<9, id: \.self) { index in
                                     let item = world.hotbarSlots[index]
-                                    Button { world.selectHotbarSlot(index) } label: {
+                                    Button {
+                                        if world.hotbarSelection == index && world.hotbarSlots[index] != nil {
+                                            world.moveHotbarSlotToInventory(index)
+                                        } else {
+                                            world.selectHotbarSlot(index)
+                                        }
+                                    } label: {
                                         MinecraftSlotTile(item: item,
                                                           quantity: item.map { world.count(for: $0) } ?? 0,
                                                           showQuantity: world.gameMode == .survival && item != nil,
@@ -548,6 +601,7 @@ struct InventorySheetView: View {
                             }
                         )
                         .shadow(color: .black.opacity(0.45), radius: 10, x: 0, y: 4)
+                        }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -822,112 +876,487 @@ private enum ClassicCraftingPatterns {
     }
 }
 
+// MARK: - Classic Minecraft Recipe Book Panel (Shared by Inventory & Crafting Table)
+
+private enum RecipeBookTab: Int, CaseIterable, Identifiable {
+    case all = 0, equipment, building, food, redstone
+    var id: Int { rawValue }
+    var symbol: String {
+        switch self {
+        case .all: return "magnifyingglass"
+        case .equipment: return "hammer.fill"
+        case .building: return "cube.fill"
+        case .food: return "fork.knife"
+        case .redstone: return "bolt.fill"
+        }
+    }
+}
+
+private struct ClassicRecipeBookPanel: View {
+    @ObservedObject var world: VoxelWorldController
+    let slot: CGFloat
+    @Binding var selectedRecipe: CraftRecipe?
+
+    @State private var activeTab: RecipeBookTab = .all
+    @State private var searchText: String = ""
+    @State private var craftableOnly: Bool = false
+    @State private var currentPage: Int = 0
+
+    private let panelOuter = Color(red: 0.776, green: 0.776, blue: 0.776)
+    private let panelDark = Color(red: 0.23, green: 0.23, blue: 0.23)
+    private let itemsPerPage = 20 // 5 cols x 4 rows
+
+    private var filteredRecipes: [CraftRecipe] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return CraftCatalog.all.filter { recipe in
+            if craftableOnly && !world.canCraft(recipe) { return false }
+            if !q.isEmpty && !recipe.title.lowercased().contains(q) { return false }
+            switch activeTab {
+            case .all:
+                return true
+            case .equipment:
+                return [.craftingTable, .furnace, .chest, .door, .bed].contains(recipe.output)
+            case .building:
+                return [.planks, .sprucePlanks, .birchPlanks, .stoneBricks, .bricks, .glass, .tnt, .torch, .soulTorch].contains(recipe.output)
+            case .food:
+                return recipe.foodOutput != nil
+            case .redstone:
+                return [.redstoneDust, .lever, .pressurePlate, .repeater, .redstoneLamp, .button, .piston].contains(recipe.output)
+            }
+        }
+    }
+
+    private var totalPages: Int {
+        max(1, Int(ceil(Double(filteredRecipes.count) / Double(itemsPerPage))))
+    }
+
+    private var pageRecipes: [CraftRecipe] {
+        let clamped = min(max(0, currentPage), totalPages - 1)
+        let start = clamped * itemsPerPage
+        let end = min(start + itemsPerPage, filteredRecipes.count)
+        return start < end ? Array(filteredRecipes[start..<end]) : []
+    }
+
+    var body: some View {
+        let cell = slot * 1.05
+        let gridWidth = cell * 5 + 4 * 2
+
+        HStack(alignment: .top, spacing: 0) {
+            // Left vertical category tabs
+            VStack(spacing: 3) {
+                ForEach(RecipeBookTab.allCases) { tab in
+                    let isActive = (activeTab == tab)
+                    Button {
+                        activeTab = tab
+                        currentPage = 0
+                    } label: {
+                        Image(systemName: tab.symbol)
+                            .font(.system(size: max(11, slot * 0.38), weight: .bold))
+                            .foregroundStyle(isActive ? Color.yellow : Color.white.opacity(0.9))
+                            .frame(width: slot * 1.05, height: slot * 1.15)
+                            .background(isActive ? panelOuter : Color(red: 0.45, green: 0.45, blue: 0.45))
+                            .overlay(
+                                Rectangle().stroke(Color.black.opacity(0.8), lineWidth: 1.5)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.top, 8)
+
+            // Main dark recipe book panel
+            VStack(spacing: 5) {
+                // Search row + craftable-only toggle
+                HStack(spacing: 4) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: max(9, slot * 0.30)))
+                            .foregroundStyle(.white.opacity(0.8))
+                        TextField("Search...", text: $searchText)
+                            .font(.system(size: max(9, slot * 0.30), design: .monospaced))
+                            .foregroundStyle(.white)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.55))
+                    .overlay(Rectangle().stroke(Color.white.opacity(0.55), lineWidth: 1))
+
+                    Button {
+                        craftableOnly.toggle()
+                        currentPage = 0
+                    } label: {
+                        Image(systemName: craftableOnly ? "checkmark.square.fill" : "xmark")
+                            .font(.system(size: max(10, slot * 0.34), weight: .black))
+                            .foregroundStyle(craftableOnly ? Color.green : Color(red: 0.85, green: 0.28, blue: 0.28))
+                            .frame(width: slot * 0.92, height: slot * 0.72)
+                            .background(panelOuter)
+                            .overlay(Rectangle().stroke(Color.black.opacity(0.75), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Toggle craftable recipes only")
+                }
+                .frame(width: gridWidth)
+
+                // 5 cols x 4 rows recipe grid
+                VStack(spacing: 2) {
+                    ForEach(0..<4, id: \.self) { row in
+                        HStack(spacing: 2) {
+                            ForEach(0..<5, id: \.self) { col in
+                                let idx = row * 5 + col
+                                if idx < pageRecipes.count {
+                                    let recipe = pageRecipes[idx]
+                                    let canCraft = world.canCraft(recipe)
+                                    let isSelected = (selectedRecipe?.id == recipe.id)
+                                    Button {
+                                        if isSelected {
+                                            selectedRecipe = nil
+                                        } else {
+                                            selectedRecipe = recipe
+                                        }
+                                    } label: {
+                                        ZStack {
+                                            Color(red: 0.42, green: 0.42, blue: 0.42)
+                                            Image(uiImage: recipe.foodOutput?.previewImage ?? recipe.output.previewImage)
+                                                .interpolation(.none)
+                                                .resizable()
+                                                .scaledToFit()
+                                                .padding(cell * 0.20)
+                                        }
+                                        .frame(width: cell, height: cell)
+                                        .overlay(
+                                            Rectangle().stroke(
+                                                isSelected ? Color.white : (canCraft ? Color.green.opacity(0.85) : Color(red: 0.68, green: 0.16, blue: 0.16)),
+                                                lineWidth: isSelected ? 2.5 : 2
+                                            )
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(recipe.title)
+                                } else {
+                                    Color.clear.frame(width: cell, height: cell)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(width: gridWidth)
+
+                // Pagination row (<  1/N  >)
+                HStack(spacing: 12) {
+                    Button {
+                        if currentPage > 0 { currentPage -= 1 }
+                    } label: {
+                        Image(systemName: "arrowtriangle.left.fill")
+                            .font(.system(size: max(10, slot * 0.34)))
+                            .foregroundStyle(currentPage > 0 ? Color.white : Color.white.opacity(0.28))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentPage <= 0)
+
+                    Text("\(min(currentPage + 1, totalPages))/\(totalPages)")
+                        .font(.system(size: max(10, slot * 0.32), weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+
+                    Button {
+                        if currentPage + 1 < totalPages { currentPage += 1 }
+                    } label: {
+                        Image(systemName: "arrowtriangle.right.fill")
+                            .font(.system(size: max(10, slot * 0.34)))
+                            .foregroundStyle(currentPage + 1 < totalPages ? Color.white : Color.white.opacity(0.28))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentPage + 1 >= totalPages)
+                }
+                .padding(.top, 2)
+            }
+            .padding(7)
+            .background(panelDark)
+            .overlay(
+                ZStack {
+                    Rectangle().stroke(panelOuter, lineWidth: 3)
+                    Rectangle().stroke(Color.black.opacity(0.85), lineWidth: 1.5)
+                }
+            )
+            .shadow(color: .black.opacity(0.45), radius: 8, x: 0, y: 3)
+        }
+    }
+}
+
 struct CraftingSheetView: View {
     @ObservedObject var world: VoxelWorldController
     @Environment(\.dismiss) private var dismiss
     @State private var craftingGrid: [BlockType?] = Array(repeating: nil, count: 9)
+    @State private var showRecipeBook: Bool = false
+    @State private var ghostRecipe: CraftRecipe? = nil
 
-    private let slotColor = Color(red: 0.54, green: 0.54, blue: 0.54)
+    private let panelFill = Color(red: 0.776, green: 0.776, blue: 0.776)     // #C6C6C6
+    private let slotFill = Color(red: 0.545, green: 0.545, blue: 0.545)      // #8B8B8B
+    private let bevelDark = Color(red: 0.216, green: 0.216, blue: 0.216)     // #373737
+    private let bevelLight = Color.white
+    private let labelColor = Color(red: 0.25, green: 0.25, blue: 0.25)
+
     private var matchedRecipe: CraftRecipe? {
         CraftCatalog.all.first { ClassicCraftingPatterns.matches(craftingGrid, recipe: $0) }
     }
-    private var inventoryBlocks: [BlockType] {
-        BlockType.allCases.filter { world.gameMode == .creative || world.count(for: $0) > 0 }
+
+    private var ghostPattern: [BlockType?]? {
+        ghostRecipe.map { ClassicCraftingPatterns.pattern(for: $0) }
+    }
+
+    private var inventoryItems: [InventoryGridItem] {
+        var out: [InventoryGridItem] = []
+        let blocks = BlockType.allCases.filter { world.gameMode == .creative || world.count(for: $0) > 0 }
+        for b in blocks {
+            let item = HotbarItem.block(b)
+            if !world.isInHotbar(item) {
+                out.append(InventoryGridItem(item: item, count: world.count(for: b)))
+            }
+        }
+        return out
+    }
+
+    @ViewBuilder
+    private func beveledSlot(size: CGFloat) -> some View {
+        ZStack {
+            slotFill
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: size))
+                path.addLine(to: CGPoint(x: 0, y: 0))
+                path.addLine(to: CGPoint(x: size, y: 0))
+            }
+            .stroke(bevelDark, lineWidth: 1.5)
+            Path { path in
+                path.move(to: CGPoint(x: size, y: 0))
+                path.addLine(to: CGPoint(x: size, y: size))
+                path.addLine(to: CGPoint(x: 0, y: size))
+            }
+            .stroke(bevelLight, lineWidth: 1.5)
+        }
+        .frame(width: size, height: size)
     }
 
     var body: some View {
-        NavigationStack {
-            GeometryReader { proxy in
-                let slot = min((proxy.size.width - 58) / 9, 38)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Crafting")
-                            .font(.system(size: 19, weight: .regular, design: .monospaced))
-                            .frame(maxWidth: .infinity)
-                        HStack(alignment: .center, spacing: 10) {
-                            LazyVGrid(columns: Array(repeating: GridItem(.fixed(slot), spacing: 2), count: 3), spacing: 2) {
-                                ForEach(0..<9, id: \.self) { index in
-                                    craftingSlot(index, size: slot)
+        GeometryReader { proxy in
+            let widthDivisor: CGFloat = showRecipeBook ? 16.5 : 9.2
+            let maxSlotByW = (proxy.size.width - 48) / widthDivisor
+            let maxSlotByH = (proxy.size.height - 52) / 9.2
+            let slot = max(22, min(maxSlotByW, maxSlotByH, 36))
+            let currentEntries = Array(inventoryItems.prefix(27))
+
+            ZStack {
+                Color.black.opacity(0.62)
+                    .ignoresSafeArea()
+
+                VStack(spacing: 8) {
+                    // Compact Done control outside the classic Crafting Table panel
+                    HStack {
+                        if let recipe = matchedRecipe {
+                            Text(world.canCraft(recipe) ? recipe.title : "Missing: \(recipe.title)")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                        } else if let gr = ghostRecipe {
+                            Text("Recipe: \(gr.title)")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.yellow)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        Spacer()
+                        Button("Done") { dismiss() }
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .frame(maxWidth: showRecipeBook ? min(proxy.size.width - 28, slot * 17) : max(slot * 9 + 14, 320))
+
+                    HStack(alignment: .top, spacing: 6) {
+                        if showRecipeBook {
+                            ClassicRecipeBookPanel(
+                                world: world,
+                                slot: slot,
+                                selectedRecipe: $ghostRecipe
+                            )
+                        }
+
+                        // Classic Minecraft Crafting Table panel (matches reference photos 2 & 3)
+                        VStack(alignment: .leading, spacing: slot * 0.16) {
+                            HStack(alignment: .center, spacing: slot * 0.35) {
+                                // Green recipe book toggle button on the left of 3x3 grid
+                                Button {
+                                    showRecipeBook.toggle()
+                                } label: {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 4)
+                                            .fill(showRecipeBook ? Color(red: 0.68, green: 0.82, blue: 0.68) : panelFill)
+                                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.black.opacity(0.65), lineWidth: 1.5))
+                                        Image(systemName: "book.closed.fill")
+                                            .font(.system(size: slot * 0.44, weight: .bold))
+                                            .foregroundStyle(Color(red: 0.22, green: 0.62, blue: 0.22))
+                                    }
+                                    .frame(width: slot * 1.05, height: slot * 0.88)
                                 }
-                            }
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 32, weight: .light))
-                                .foregroundStyle(Color(white: 0.55))
-                            Button {
-                                if let recipe = matchedRecipe, world.canCraft(recipe) {
-                                    world.craft(recipe)
-                                    craftingGrid = Array(repeating: nil, count: 9)
-                                }
-                            } label: {
-                                ZStack {
-                                    Rectangle().fill(slotColor)
-                                    if let recipe = matchedRecipe {
-                                        Image(uiImage: recipe.foodOutput?.previewImage ?? recipe.output.previewImage)
-                                            .interpolation(.none).resizable().scaledToFit().padding(9)
+                                .buttonStyle(.plain)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Crafting")
+                                        .font(.system(size: max(10, slot * 0.34), weight: .regular, design: .monospaced))
+                                        .foregroundStyle(labelColor)
+
+                                    HStack(alignment: .center, spacing: slot * 0.35) {
+                                        // 3x3 Crafting grid with ghost/imaginary recipe preview
+                                        VStack(spacing: 0) {
+                                            ForEach(0..<3, id: \.self) { row in
+                                                HStack(spacing: 0) {
+                                                    ForEach(0..<3, id: \.self) { col in
+                                                        let index = row * 3 + col
+                                                        craftingSlot(index, size: slot, ghost: ghostPattern?[index])
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Image(systemName: "arrow.right")
+                                            .font(.system(size: max(14, slot * 0.62), weight: .bold))
+                                            .foregroundStyle(Color(red: 0.50, green: 0.50, blue: 0.50))
+
+                                        // Output slot
+                                        let previewRecipe = matchedRecipe ?? ghostRecipe
+                                        let isGhostOutput = (matchedRecipe == nil && ghostRecipe != nil)
+                                        Button {
+                                            if let recipe = matchedRecipe, world.canCraft(recipe) {
+                                                world.craft(recipe)
+                                                craftingGrid = Array(repeating: nil, count: 9)
+                                                ghostRecipe = nil
+                                            }
+                                        } label: {
+                                            ZStack {
+                                                beveledSlot(size: slot * 1.25)
+                                                if let recipe = previewRecipe {
+                                                    Image(uiImage: recipe.foodOutput?.previewImage ?? recipe.output.previewImage)
+                                                        .interpolation(.none)
+                                                        .resizable()
+                                                        .scaledToFit()
+                                                        .padding(slot * 0.24)
+                                                        .opacity(isGhostOutput ? 0.45 : 1.0)
+                                                }
+                                            }
+                                            .frame(width: slot * 1.25, height: slot * 1.25)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(matchedRecipe == nil || !(matchedRecipe.map(world.canCraft) ?? false))
                                     }
                                 }
-                                .frame(width: slot * 1.35, height: slot * 1.35)
-                                .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
-                                .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
+                                Spacer(minLength: 0)
                             }
-                            .buttonStyle(.plain)
-                            .disabled(matchedRecipe == nil || !(matchedRecipe.map(world.canCraft) ?? false))
-                        }
-                        Text("Inventory")
-                            .font(.system(size: 17, weight: .regular, design: .monospaced))
-                            .padding(.top, 2)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 20), spacing: 2), count: 9), spacing: 2) {
-                            ForEach(inventoryBlocks, id: \.self) { block in
-                                Button { addToGrid(block) } label: {
-                                    classicItemSlot(.block(block), count: world.count(for: block), size: slot)
+                            .frame(width: slot * 9)
+
+                            Text("Inventory")
+                                .font(.system(size: max(10, slot * 0.34), weight: .regular, design: .monospaced))
+                                .foregroundStyle(labelColor)
+                                .padding(.top, 2)
+
+                            // Main inventory: ALWAYS 3x9 (ONLY items not in hotbar)
+                            VStack(spacing: 0) {
+                                ForEach(0..<3, id: \.self) { row in
+                                    HStack(spacing: 0) {
+                                        ForEach(0..<9, id: \.self) { col in
+                                            let idx = row * 9 + col
+                                            if idx < currentEntries.count {
+                                                let entry = currentEntries[idx]
+                                                Button {
+                                                    if let b = entry.item.blockValue { addToGrid(b) }
+                                                } label: {
+                                                    MinecraftSlotTile(item: entry.item,
+                                                                      quantity: entry.count,
+                                                                      showQuantity: world.gameMode == .survival,
+                                                                      isSelected: false)
+                                                        .frame(width: slot, height: slot)
+                                                }
+                                                .buttonStyle(.plain)
+                                                .draggable(entry.item.storageToken)
+                                            } else {
+                                                MinecraftSlotTile(item: nil, quantity: 0, showQuantity: false, isSelected: false)
+                                                    .frame(width: slot, height: slot)
+                                            }
+                                        }
+                                    }
                                 }
-                                .buttonStyle(.plain)
-                                .draggable(HotbarItem.block(block).storageToken)
                             }
-                        }
-                        .padding(2)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 20), spacing: 2), count: 9), spacing: 2) {
-                            ForEach(0..<9, id: \.self) { index in
-                                Button { world.selectHotbarSlot(index) } label: {
-                                    if let item = world.hotbarSlots[index] {
-                                        classicItemSlot(item, count: world.count(for: item), size: slot)
-                                    } else { emptySlot(size: slot) }
+
+                            // Hotbar row: ALWAYS 1x9 (ONLY items in hotbar)
+                            HStack(spacing: 0) {
+                                ForEach(0..<9, id: \.self) { index in
+                                    let item = world.hotbarSlots[index]
+                                    Button {
+                                        if let b = item?.blockValue {
+                                            addToGrid(b)
+                                        } else {
+                                            world.selectHotbarSlot(index)
+                                        }
+                                    } label: {
+                                        MinecraftSlotTile(item: item,
+                                                          quantity: item.map { world.count(for: $0) } ?? 0,
+                                                          showQuantity: world.gameMode == .survival && item != nil,
+                                                          isSelected: world.hotbarSelection == index)
+                                            .frame(width: slot, height: slot)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
+                            .padding(.top, slot * 0.08)
                         }
-                        .padding(.top, 4)
-                        if let recipe = matchedRecipe {
-                            Text(world.canCraft(recipe) ? "\(recipe.title)" : "Missing ingredients: \(recipe.title)")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(world.canCraft(recipe) ? .primary : .secondary)
-                        }
+                        .padding(7)
+                        .background(panelFill)
+                        .overlay(
+                            ZStack {
+                                Rectangle().stroke(Color.black.opacity(0.85), lineWidth: 2)
+                                Rectangle().stroke(Color.white.opacity(0.85), lineWidth: 1.5).padding(2)
+                            }
+                        )
+                        .shadow(color: .black.opacity(0.45), radius: 10, x: 0, y: 4)
                     }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .background(Color(red: 0.77, green: 0.77, blue: 0.77))
                 }
-                .background(Color(red: 0.77, green: 0.77, blue: 0.77))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
             }
-            .navigationTitle("Crafting Table")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
     }
 
-    @ViewBuilder private func craftingSlot(_ index: Int, size: CGFloat) -> some View {
+    @ViewBuilder private func craftingSlot(_ index: Int, size: CGFloat, ghost: BlockType?) -> some View {
         Button {
             craftingGrid[index] = nil
         } label: {
             ZStack {
-                Rectangle().fill(slotColor)
+                beveledSlot(size: size)
                 if let block = craftingGrid[index] {
-                    Image(uiImage: block.previewImage).interpolation(.none).resizable().scaledToFit().padding(4)
+                    Image(uiImage: block.previewImage)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(size * 0.20)
+                } else if let ghostBlock = ghost {
+                    let hasIt = world.gameMode == .creative || world.count(for: ghostBlock) > 0
+                    Image(uiImage: ghostBlock.previewImage)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(size * 0.20)
+                        .opacity(0.45)
+                        .overlay(
+                            Rectangle()
+                                .stroke(hasIt ? Color.green.opacity(0.75) : Color.red.opacity(0.75), lineWidth: 1.5)
+                        )
                 }
             }
             .frame(width: size, height: size)
-            .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
-            .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
         }
         .buttonStyle(.plain)
         .dropDestination(for: String.self) { tokens, _ in
@@ -940,26 +1369,6 @@ struct CraftingSheetView: View {
     private func addToGrid(_ block: BlockType?) {
         guard let block, let index = craftingGrid.firstIndex(where: { $0 == nil }) else { return }
         craftingGrid[index] = block
-    }
-
-    private func emptySlot(size: CGFloat) -> some View {
-        Rectangle().fill(slotColor).frame(height: size)
-            .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
-            .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
-    }
-
-    private func classicItemSlot(_ item: HotbarItem, count: Int, size: CGFloat) -> some View {
-        ZStack(alignment: .bottomTrailing) {
-            Rectangle().fill(slotColor)
-            Image(uiImage: item.previewImage).interpolation(.none).resizable().scaledToFit().padding(13)
-            if world.gameMode == .survival {
-                Text("\(count)").font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white).shadow(color: .black, radius: 1).padding(2)
-            }
-        }
-        .frame(height: size)
-        .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
-        .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
     }
 }
 

@@ -473,14 +473,6 @@ struct VoxelGameView: View {
                                 .padding(8)
                                 .background(.ultraThinMaterial, in: Circle())
                         }
-
-                        Button { world.showCraftSheet = true } label: {
-                            Image(systemName: "hammer.fill")
-                                .font(.caption.bold())
-                                .foregroundStyle(.yellow)
-                                .padding(8)
-                                .background(.ultraThinMaterial, in: Circle())
-                        }
                     }
 
                     Spacer(minLength: 8)
@@ -689,8 +681,11 @@ struct VoxelGameView: View {
         .sheet(isPresented: $isShowingHowToPlay) {
             MinervaHowToPlayView()
         }
-        .sheet(isPresented: $world.showCraftSheet) {
+        .fullScreenCover(isPresented: $world.showCraftSheet, onDismiss: {
+            world.resumeGame()
+        }) {
             CraftingSheetView(world: world)
+                .onAppear { world.pauseGame() }
         }
         .fullScreenCover(isPresented: $world.showInventorySheet, onDismiss: {
             world.resumeGame()

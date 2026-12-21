@@ -973,7 +973,38 @@ final class VoxelWorldController: NSObject, ObservableObject {
         let current = count(for: type)
         let accepted = min(amount, max(0, 64 - current))
         inventory[type] = current + accepted
+        if accepted > 0 {
+            placeInHotbarIfAvailable(.block(type))
+        }
         return accepted
+    }
+
+    /// Put a newly picked-up item into the first empty hotbar slot if it isn't
+    /// already in the hotbar. When all 9 hotbar slots are occupied, it stays in
+    /// the inventory compartment instead.
+    func placeInHotbarIfAvailable(_ item: HotbarItem) {
+        if hotbarSlots.contains(item) { return }
+        if let emptyIndex = hotbarSlots.firstIndex(where: { $0 == nil }) {
+            hotbarSlots[emptyIndex] = item
+            if emptyIndex == hotbarSelection {
+                selectedHotbarItem = item
+                if let block = item.blockValue { selectedBlock = block }
+            }
+        }
+    }
+
+    /// True when this item currently lives in the hotbar compartment.
+    func isInHotbar(_ item: HotbarItem) -> Bool {
+        hotbarSlots.contains(item)
+    }
+
+    /// Move an item out of the hotbar compartment back into the inventory compartment.
+    func moveHotbarSlotToInventory(_ index: Int) {
+        guard hotbarSlots.indices.contains(index), hotbarSlots[index] != nil else { return }
+        hotbarSlots[index] = nil
+        if index == hotbarSelection { selectedHotbarItem = nil }
+        SoundEngine.shared.play(.pickup)
+        saveWorld()
     }
 
     func potionCount(for kind: PotionKind) -> Int { potionInventory[kind] ?? 0 }
