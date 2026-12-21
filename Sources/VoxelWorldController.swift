@@ -46,6 +46,8 @@ final class VoxelWorldController: NSObject, ObservableObject {
     @Published var discoveredBiomes: Set<String> = []
     @Published var coordsText: String = "XYZ: 0.5 / 7.4 / 6.5"
     @Published var currentFPS: Int = 0
+    @Published var worldLoadProgress: Double = 0.0
+    @Published var worldLoadStage: String = "Building terrain"
     @Published var health: Int = 20
     @Published var hunger: Int = 20
     @Published var oxygen: Int = 10
@@ -186,7 +188,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
     private var lastSaveEnqueueTime: TimeInterval = 0
 
     private let chunkSize = 16
-    private var chunkRadius = 4
+    private var chunkRadius = 2
     private var maxViewDistance: Float { Float(chunkRadius * chunkSize * 2) }
 
     // Per-slot world seed (0 = legacy unseeded terrain for old saves).
@@ -1007,6 +1009,76 @@ final class VoxelWorldController: NSObject, ObservableObject {
         saveWorld()
     }
 
+    /// Take 1 block out of inventory/hotbar and place it into the crafting grid.
+    @discardableResult
+    func takeOneForCrafting(_ block: BlockType) -> Bool {
+        if gameMode == .creative { return true }
+        let current = count(for: block)
+        guard current > 0 else { return false }
+        let next = current - 1
+        inventory[block] = next
+        if next <= 0 {
+            for i in hotbarSlots.indices where hotbarSlots[i] == .block(block) {
+                hotbarSlots[i] = nil
+            }
+            selectedHotbarItem = hotbarSlots[hotbarSelection]
+        }
+        return true
+    }
+
+    /// Drop a block entity on the ground just in front of the player.
+    func dropBlockAtPlayer(_ block: BlockType) {
+        let dropX = Int(floor(playerPos.x - sin(yaw) * 1.2))
+        let dropY = Int(floor(playerPos.y - 1.0))
+        let dropZ = Int(floor(playerPos.z - cos(yaw) * 1.2))
+        spawnDroppedItem(type: block, at: BlockCoord(x: dropX, y: dropY, z: dropZ))
+    }
+
+    /// Return 1 block from the crafting grid back to hotbar/inventory,
+    /// or drop it on the ground if all 36 slots are occupied.
+    func returnFromCrafting(_ block: BlockType) {
+        if gameMode == .creative { return }
+        let current = count(for: block)
+        if current > 0 && current < 64 {
+            inventory[block] = current + 1
+            return
+        }
+        let occupiedSlots = inventory.values.filter { $0 > 0 }.count
+            + foodInventory.values.filter { $0 > 0 }.count
+            + potionInventory.values.filter { $0 > 0 }.count
+        if current == 0 && occupiedSlots < 36 {
+            _ = addItems(1, of: block)
+        } else {
+            dropBlockAtPlayer(block)
+        }
+    }
+
+    /// Return all blocks remaining in a crafting grid when the menu closes.
+    func returnAllFromCrafting(_ grid: [BlockType?]) {
+        guard gameMode == .survival else { return }
+        for case let block? in grid {
+            returnFromCrafting(block)
+        }
+    }
+
+    /// Craft a recipe whose ingredients have already been placed (and deducted)
+    /// inside the crafting grid.
+    func craftFromGrid(_ recipe: CraftRecipe) {
+        if let food = recipe.foodOutput, recipe.foodCount > 0 {
+            foodInventory[food] = foodCount(for: food) + recipe.foodCount
+            let item = HotbarItem.food(food)
+            placeInHotbarIfAvailable(item)
+            statusMessage = "Crafted \(recipe.foodCount)× \(food.rawValue)"
+        } else {
+            let added = addItems(recipe.outputCount, of: recipe.output)
+            let leftover = recipe.outputCount - added
+            for _ in 0..<max(0, leftover) { dropBlockAtPlayer(recipe.output) }
+            statusMessage = "Crafted \(recipe.outputCount)× \(recipe.output.rawValue)"
+        }
+        SoundEngine.shared.play(.craft)
+        saveWorld()
+    }
+
     func potionCount(for kind: PotionKind) -> Int { potionInventory[kind] ?? 0 }
 
     func canBrew(_ kind: PotionKind) -> Bool {
@@ -1627,14 +1699,41 @@ final class VoxelWorldController: NSObject, ObservableObject {
         }
     }
 
-    /// Install at most one finished chunk mesh per call (time-budgeted).
+    /// Install finished chunk meshes (faster while loading screen is visible,
+    /// single-chunk budgeted during active gameplay to protect 60 FPS).
     private func processChunkMeshInstalls() {
         guard !chunkMeshInstalls.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if now - lastChunkInstallTime < 0.014 { return }
+        if isWorldLoading {
+            let maxPerTick = min(3, chunkMeshInstalls.count)
+            for _ in 0..<maxPerTick {
+                let (chunk, mesh) = chunkMeshInstalls.removeFirst()
+                installChunkMesh(chunk, mesh)
+            }
+            updateWorldLoadProgress()
+            return
+        }
+        if now - lastChunkInstallTime < 0.008 { return }
         lastChunkInstallTime = now
         let (chunk, mesh) = chunkMeshInstalls.removeFirst()
         installChunkMesh(chunk, mesh)
+    }
+
+    private func updateWorldLoadProgress() {
+        guard isWorldLoading else { return }
+        let total = max(1, streamDesired.count)
+        let ready = streamDesired.intersection(loadedChunks).filter { chunkMeshNodes[$0] != nil }.count
+        let pct = min(1.0, Double(ready) / Double(total))
+        if abs(worldLoadProgress - pct) >= 0.01 || ready >= total {
+            worldLoadProgress = pct
+        }
+        worldLoadStage = ready < total ? "Building terrain" : "Starting game"
+        if ready >= total && chunkMeshInstalls.isEmpty {
+            worldLoadProgress = 1.0
+            isWorldLoading = false
+            applyRestoredBlockVisualStates()
+            statusMessage = "Loaded \(activeDimension.rawValue)"
+        }
     }
 
     private func floatArray(_ data: Data) -> [Float] {
@@ -1836,7 +1935,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
         let slotSuffix = String(activeSlot)
         isAutoCycleEnabled = defaults.object(forKey: "minerva.world.\(slotSuffix).dayCycle") as? Bool ?? true
         isWeatherCycleEnabled = defaults.object(forKey: "minerva.world.\(slotSuffix).weatherCycle") as? Bool ?? true
-        chunkRadius = min(6, max(2, defaults.object(forKey: "minerva.world.\(slotSuffix).renderDistance") as? Int ?? 4))
+        chunkRadius = min(6, max(2, defaults.object(forKey: "minerva.world.\(slotSuffix).renderDistance") as? Int ?? 2))
         streamGeneration &+= 1
         lastStreamCenter = nil
         pendingChunkJobs.removeAll()
@@ -2026,12 +2125,12 @@ final class VoxelWorldController: NSObject, ObservableObject {
         loadedChunks.insert(spawnChunk)
         dirtyChunkMeshes.insert(spawnChunk)
 
+        worldLoadProgress = 0.05
+        worldLoadStage = "Building terrain"
         respawnPlayer()
         retargetChunkStreaming()
         pumpDirtyChunkMeshes()
         pumpChunkStreaming()
-        isWorldLoading = false
-        applyRestoredBlockVisualStates()
         if let savedBoatState, activeDimension == .overworld {
             let restoredBoat = makeBoatNode()
             restoredBoat.position = SCNVector3(savedBoatState.x, savedBoatState.y, savedBoatState.z)
@@ -2042,11 +2141,16 @@ final class VoxelWorldController: NSObject, ObservableObject {
             boatTravelDistance = 0
             isInBoat = false
         }
-        // Defer expensive entity construction until the first frame can render.
-        // Terrain and the player become visible first, avoiding a long blank/frozen
-        // transition while dozens of animated SceneKit nodes are created.
-        statusMessage = "World loaded. Preparing nearby creatures…"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+        statusMessage = "Building terrain…"
+        // Safety fallback: never leave the player stuck on the loading screen
+        // if a background chunk finishes slightly later.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) { [weak self] in
+            guard let self, self.isWorldLoading else { return }
+            self.worldLoadProgress = 1.0
+            self.isWorldLoading = false
+            self.applyRestoredBlockVisualStates()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             guard let self else { return }
             if self.worldRule("mobSpawning", default: true) {
                 self.spawnMobsNearPlayer(aroundX: Int(floor(self.playerPos.x)), z: Int(floor(self.playerPos.z)))
@@ -5000,7 +5104,17 @@ final class VoxelWorldController: NSObject, ObservableObject {
     // avoids the main-thread/render-queue lock cycle seen in the iOS hang report.
     func updateGameFrame(atTime time: TimeInterval) {
         guard Thread.isMainThread else { return }
-        if gameplaySuspended || isWorldLoading {
+        if isWorldLoading {
+            lastFrameTime = time
+            fpsWindowStartTime = 0
+            fpsFrameCount = 0
+            pumpDirtyChunkMeshes()
+            pumpChunkStreaming()
+            processChunkMeshInstalls()
+            updateWorldLoadProgress()
+            return
+        }
+        if gameplaySuspended {
             lastFrameTime = time
             fpsWindowStartTime = 0
             fpsFrameCount = 0

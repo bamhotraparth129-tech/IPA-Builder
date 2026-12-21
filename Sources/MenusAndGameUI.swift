@@ -280,7 +280,7 @@ struct MinervaWorldSettingsView: View {
     init(world: VoxelWorldController) {
         self.world = world
         let suffix = String(world.activeSlot)
-        _renderDistance = AppStorage(wrappedValue: 4, "minerva.world.\(suffix).renderDistance")
+        _renderDistance = AppStorage(wrappedValue: 2, "minerva.world.\(suffix).renderDistance")
         _dayCycle = AppStorage(wrappedValue: true, "minerva.world.\(suffix).dayCycle")
         _weatherCycle = AppStorage(wrappedValue: true, "minerva.world.\(suffix).weatherCycle")
         _mobSpawning = AppStorage(wrappedValue: true, "minerva.world.\(suffix).mobSpawning")
@@ -424,24 +424,11 @@ struct VoxelGameView: View {
             // Shown while the save is decoded / the world streams in on
             // background queues (the old code froze on a blank screen here).
             if world.isWorldLoading {
-                ZStack {
-                    Color.black.opacity(0.55).ignoresSafeArea()
-                    VStack(spacing: 14) {
-                        ProgressView()
-                            .scaleEffect(1.4)
-                            .tint(.white)
-                        Text("Loading world\u{2026}")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                        Text("Terrain is generating in the C++ engine; chunks stream in around you.")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.75))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 32)
-                    }
-                }
+                MinervaDirtLoadingScreen(
+                    stage: world.worldLoadStage,
+                    progress: world.worldLoadProgress
+                )
                 .transition(.opacity)
-                .allowsHitTesting(false)  // never block buttons/camera touches
             }
 
             Image(systemName: "plus")
@@ -912,6 +899,78 @@ struct VoxelCraftApp: App {
     var body: some Scene {
         WindowGroup {
             VoxelGameView()
+        }
+    }
+}
+
+
+// MARK: - Classic Minecraft Dirt Loading Screen
+
+private struct MinervaDirtLoadingScreen: View {
+    let stage: String
+    let progress: Double
+
+    var body: some View {
+        ZStack {
+            // Tiled dark dirt-block pixel background (matching classic Minecraft)
+            Canvas { context, size in
+                let tile: CGFloat = 32
+                let colors: [Color] = [
+                    Color(red: 0.14, green: 0.10, blue: 0.07),
+                    Color(red: 0.18, green: 0.12, blue: 0.08),
+                    Color(red: 0.11, green: 0.08, blue: 0.05),
+                    Color(red: 0.21, green: 0.15, blue: 0.10),
+                    Color(red: 0.15, green: 0.11, blue: 0.07),
+                ]
+                let cols = Int(ceil(size.width / tile)) + 1
+                let rows = Int(ceil(size.height / tile)) + 1
+                let sub: CGFloat = tile / 4
+                for r in 0..<rows {
+                    for c in 0..<cols {
+                        for sr in 0..<4 {
+                            for sc in 0..<4 {
+                                let hash = abs((c * 73856093) ^ (r * 19349663) ^ (sc * 83492791) ^ (sr * 2971215073))
+                                let color = colors[hash % colors.count]
+                                let rect = CGRect(
+                                    x: CGFloat(c) * tile + CGFloat(sc) * sub,
+                                    y: CGFloat(r) * tile + CGFloat(sr) * sub,
+                                    width: sub + 0.5,
+                                    height: sub + 0.5
+                                )
+                                context.fill(Path(rect), with: .color(color))
+                            }
+                        }
+                    }
+                }
+            }
+            .ignoresSafeArea()
+
+            Color.black.opacity(0.28)
+                .ignoresSafeArea()
+
+            VStack(spacing: 10) {
+                Text("Loading level")
+                    .font(.system(size: 16, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 0, x: 1, y: 1)
+
+                Spacer().frame(height: 16)
+
+                Text(stage)
+                    .font(.system(size: 13, weight: .regular, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .shadow(color: .black, radius: 0, x: 1, y: 1)
+
+                // Classic flat green progress bar on gray track
+                ZStack(alignment: .leading) {
+                    Rectangle()
+                        .fill(Color(red: 0.48, green: 0.48, blue: 0.48))
+                        .frame(width: 220, height: 6)
+                    Rectangle()
+                        .fill(Color(red: 0.34, green: 0.90, blue: 0.25))
+                        .frame(width: max(8, 220 * min(1.0, max(0.0, progress))), height: 6)
+                }
+            }
         }
     }
 }

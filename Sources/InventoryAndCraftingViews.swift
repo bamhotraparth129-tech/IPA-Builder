@@ -326,7 +326,11 @@ struct InventorySheetView: View {
 
                         Spacer()
 
-                        Button("Done") { dismiss() }
+                        Button("Done") {
+                            world.returnAllFromCrafting(personalCraftGrid)
+                            personalCraftGrid = Array(repeating: nil, count: 4)
+                            dismiss()
+                        }
                             .font(.system(size: 12, weight: .bold, design: .monospaced))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12)
@@ -347,7 +351,23 @@ struct InventorySheetView: View {
                                 ClassicRecipeBookPanel(
                                     world: world,
                                     slot: slot,
-                                    selectedRecipe: $ghostRecipe
+                                    selectedRecipe: $ghostRecipe,
+                                    onSelectRecipe: { recipe in
+                                        if let pat = ghost2x2Pattern(for: recipe), world.canCraft(recipe) {
+                                            // Return any blocks currently in the 2x2 grid first
+                                            world.returnAllFromCrafting(personalCraftGrid)
+                                            var nextGrid: [BlockType?] = [nil, nil, nil, nil]
+                                            for i in 0..<4 {
+                                                if let needed = pat[i], world.takeOneForCrafting(needed) {
+                                                    nextGrid[i] = needed
+                                                }
+                                            }
+                                            personalCraftGrid = nextGrid
+                                            ghostRecipe = nil
+                                        } else {
+                                            ghostRecipe = (ghostRecipe?.id == recipe.id) ? nil : recipe
+                                        }
+                                    }
                                 )
                             }
                         // Classic Minecraft inventory window
@@ -447,7 +467,12 @@ struct InventorySheetView: View {
                                                 HStack(spacing: 0) {
                                                     ForEach(0..<2, id: \.self) { col in
                                                         let index = row * 2 + col
-                                                        Button { personalCraftGrid[index] = nil } label: {
+                                                        Button {
+                                                            if let removed = personalCraftGrid[index] {
+                                                                world.returnFromCrafting(removed)
+                                                                personalCraftGrid[index] = nil
+                                                            }
+                                                        } label: {
                                                             ZStack {
                                                                 classicBeveledBox(size: slot)
                                                                 if let block = personalCraftGrid[index] {
@@ -476,8 +501,13 @@ struct InventorySheetView: View {
                                                         .dropDestination(for: String.self) { tokens, _ in
                                                             guard let token = tokens.first,
                                                                   let item = HotbarItem(storageToken: token),
-                                                                  let block = item.blockValue else { return false }
+                                                                  let block = item.blockValue,
+                                                                  world.takeOneForCrafting(block) else { return false }
+                                                            if let prev = personalCraftGrid[index] {
+                                                                world.returnFromCrafting(prev)
+                                                            }
                                                             personalCraftGrid[index] = block
+                                                            ghostRecipe = nil
                                                             return true
                                                         }
                                                     }
@@ -493,9 +523,10 @@ struct InventorySheetView: View {
                                             ClassicCraftingPatterns.matches([personalCraftGrid[0], personalCraftGrid[1], nil, personalCraftGrid[2], personalCraftGrid[3], nil, nil, nil, nil], recipe: $0)
                                         }
                                         Button {
-                                            if let recipe = matched, world.canCraft(recipe) {
-                                                world.craft(recipe)
+                                            if let recipe = matched {
+                                                world.craftFromGrid(recipe)
                                                 personalCraftGrid = Array(repeating: nil, count: 4)
+                                                ghostRecipe = nil
                                             }
                                         } label: {
                                             ZStack {
@@ -588,6 +619,7 @@ struct InventorySheetView: View {
                                             .frame(width: slot, height: slot)
                                     }
                                     .buttonStyle(.plain)
+                                    .draggable(item?.storageToken ?? "")
                                 }
                             }
                             .padding(.top, slot * 0.08)
@@ -607,6 +639,10 @@ struct InventorySheetView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
             }
+        }
+        .onDisappear {
+            world.returnAllFromCrafting(personalCraftGrid)
+            personalCraftGrid = Array(repeating: nil, count: 4)
         }
     }
 
@@ -896,6 +932,7 @@ private struct ClassicRecipeBookPanel: View {
     @ObservedObject var world: VoxelWorldController
     let slot: CGFloat
     @Binding var selectedRecipe: CraftRecipe?
+    var onSelectRecipe: ((CraftRecipe) -> Void)? = nil
 
     @State private var activeTab: RecipeBookTab = .all
     @State private var searchText: String = ""
@@ -1010,7 +1047,9 @@ private struct ClassicRecipeBookPanel: View {
                                     let canCraft = world.canCraft(recipe)
                                     let isSelected = (selectedRecipe?.id == recipe.id)
                                     Button {
-                                        if isSelected {
+                                        if let onSelectRecipe {
+                                            onSelectRecipe(recipe)
+                                        } else if isSelected {
                                             selectedRecipe = nil
                                         } else {
                                             selectedRecipe = recipe
@@ -1168,7 +1207,11 @@ struct CraftingSheetView: View {
                                 .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
                         }
                         Spacer()
-                        Button("Done") { dismiss() }
+                        Button("Done") {
+                            world.returnAllFromCrafting(craftingGrid)
+                            craftingGrid = Array(repeating: nil, count: 9)
+                            dismiss()
+                        }
                             .font(.system(size: 12, weight: .bold, design: .monospaced))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12)
@@ -1182,7 +1225,24 @@ struct CraftingSheetView: View {
                             ClassicRecipeBookPanel(
                                 world: world,
                                 slot: slot,
-                                selectedRecipe: $ghostRecipe
+                                selectedRecipe: $ghostRecipe,
+                                onSelectRecipe: { recipe in
+                                    if world.canCraft(recipe) {
+                                        // Return any existing items in the 3x3 grid first
+                                        world.returnAllFromCrafting(craftingGrid)
+                                        let pat = ClassicCraftingPatterns.pattern(for: recipe)
+                                        var nextGrid = Array<BlockType?>(repeating: nil, count: 9)
+                                        for i in 0..<9 {
+                                            if let needed = pat[i], world.takeOneForCrafting(needed) {
+                                                nextGrid[i] = needed
+                                            }
+                                        }
+                                        craftingGrid = nextGrid
+                                        ghostRecipe = nil
+                                    } else {
+                                        ghostRecipe = (ghostRecipe?.id == recipe.id) ? nil : recipe
+                                    }
+                                }
                             )
                         }
 
@@ -1231,8 +1291,8 @@ struct CraftingSheetView: View {
                                         let previewRecipe = matchedRecipe ?? ghostRecipe
                                         let isGhostOutput = (matchedRecipe == nil && ghostRecipe != nil)
                                         Button {
-                                            if let recipe = matchedRecipe, world.canCraft(recipe) {
-                                                world.craft(recipe)
+                                            if let recipe = matchedRecipe {
+                                                world.craftFromGrid(recipe)
                                                 craftingGrid = Array(repeating: nil, count: 9)
                                                 ghostRecipe = nil
                                             }
@@ -1251,7 +1311,7 @@ struct CraftingSheetView: View {
                                             .frame(width: slot * 1.25, height: slot * 1.25)
                                         }
                                         .buttonStyle(.plain)
-                                        .disabled(matchedRecipe == nil || !(matchedRecipe.map(world.canCraft) ?? false))
+                                        .disabled(matchedRecipe == nil)
                                     }
                                 }
                                 Spacer(minLength: 0)
@@ -1309,6 +1369,7 @@ struct CraftingSheetView: View {
                                             .frame(width: slot, height: slot)
                                     }
                                     .buttonStyle(.plain)
+                                    .draggable(item?.storageToken ?? "")
                                 }
                             }
                             .padding(.top, slot * 0.08)
@@ -1328,11 +1389,18 @@ struct CraftingSheetView: View {
                 .padding(.vertical, 8)
             }
         }
+        .onDisappear {
+            world.returnAllFromCrafting(craftingGrid)
+            craftingGrid = Array(repeating: nil, count: 9)
+        }
     }
 
     @ViewBuilder private func craftingSlot(_ index: Int, size: CGFloat, ghost: BlockType?) -> some View {
         Button {
-            craftingGrid[index] = nil
+            if let removed = craftingGrid[index] {
+                world.returnFromCrafting(removed)
+                craftingGrid[index] = nil
+            }
         } label: {
             ZStack {
                 beveledSlot(size: size)
@@ -1360,15 +1428,25 @@ struct CraftingSheetView: View {
         }
         .buttonStyle(.plain)
         .dropDestination(for: String.self) { tokens, _ in
-            guard let token = tokens.first, let item = HotbarItem(storageToken: token), let block = item.blockValue else { return false }
+            guard let token = tokens.first,
+                  let item = HotbarItem(storageToken: token),
+                  let block = item.blockValue,
+                  world.takeOneForCrafting(block) else { return false }
+            if let prev = craftingGrid[index] {
+                world.returnFromCrafting(prev)
+            }
             craftingGrid[index] = block
+            ghostRecipe = nil
             return true
         }
     }
 
     private func addToGrid(_ block: BlockType?) {
-        guard let block, let index = craftingGrid.firstIndex(where: { $0 == nil }) else { return }
+        guard let block,
+              let index = craftingGrid.firstIndex(where: { $0 == nil }),
+              world.takeOneForCrafting(block) else { return }
         craftingGrid[index] = block
+        ghostRecipe = nil
     }
 }
 
