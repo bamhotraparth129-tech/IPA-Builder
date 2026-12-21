@@ -500,7 +500,7 @@ struct InventorySheetView: View {
                                                         .buttonStyle(.plain)
                                                         .dropDestination(for: String.self) { tokens, _ in
                                                             guard let token = tokens.first,
-                                                                  let item = HotbarItem(storageToken: token),
+                                                                  let item = world.resolveDragItem(from: token),
                                                                   let block = item.blockValue,
                                                                   world.takeOneForCrafting(block) else { return false }
                                                             if let prev = personalCraftGrid[index] {
@@ -508,6 +508,7 @@ struct InventorySheetView: View {
                                                             }
                                                             personalCraftGrid[index] = block
                                                             ghostRecipe = nil
+                                                            world.syncInventorySlots()
                                                             return true
                                                         }
                                                     }
@@ -572,36 +573,37 @@ struct InventorySheetView: View {
                             }
                             .frame(width: slot * 9)
 
-                            // Main inventory: ALWAYS 3 rows x 9 columns (27 slots)
+                            // Main inventory: ALWAYS 3 rows x 9 columns (27 rearrangeable slots)
                             VStack(spacing: 0) {
                                 ForEach(0..<3, id: \.self) { row in
                                     HStack(spacing: 0) {
                                         ForEach(0..<9, id: \.self) { col in
                                             let idx = row * 9 + col
-                                            if idx < currentEntries.count {
-                                                let entry = currentEntries[idx]
-                                                Button { world.assignToHotbar(entry.item, slot: world.hotbarSelection) } label: {
-                                                    MinecraftSlotTile(item: entry.item,
-                                                                      quantity: entry.count,
-                                                                      showQuantity: world.gameMode == .survival,
-                                                                      isSelected: false)
-                                                        .frame(width: slot, height: slot)
+                                            let item = world.inventorySlots.indices.contains(idx) ? world.inventorySlots[idx] : nil
+                                            Button {
+                                                if let item {
+                                                    world.handleDrop(token: "inv:\(idx)", toHotbarSlot: world.hotbarSelection)
                                                 }
-                                                .buttonStyle(.plain)
-                                                .draggable(entry.item.storageToken)
-                                            } else {
-                                                MinecraftSlotTile(item: nil,
-                                                                  quantity: 0,
-                                                                  showQuantity: false,
+                                            } label: {
+                                                MinecraftSlotTile(item: item,
+                                                                  quantity: item.map { world.count(for: $0) } ?? 0,
+                                                                  showQuantity: world.gameMode == .survival && item != nil,
                                                                   isSelected: false)
                                                     .frame(width: slot, height: slot)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .draggable(item != nil ? "inv:\(idx)" : "")
+                                            .dropDestination(for: String.self) { tokens, _ in
+                                                guard let token = tokens.first, !token.isEmpty else { return false }
+                                                world.handleDrop(token: token, toInventorySlot: idx)
+                                                return true
                                             }
                                         }
                                     }
                                 }
                             }
 
-                            // Hotbar row: ALWAYS 1 row x 9 columns separated by a subtle gap
+                            // Hotbar row: ALWAYS 1 row x 9 columns (rearrangeable & mutually exclusive)
                             HStack(spacing: 0) {
                                 ForEach(0..<9, id: \.self) { index in
                                     let item = world.hotbarSlots[index]
@@ -619,7 +621,12 @@ struct InventorySheetView: View {
                                             .frame(width: slot, height: slot)
                                     }
                                     .buttonStyle(.plain)
-                                    .draggable(item?.storageToken ?? "")
+                                    .draggable(item != nil ? "hot:\(index)" : "")
+                                    .dropDestination(for: String.self) { tokens, _ in
+                                        guard let token = tokens.first, !token.isEmpty else { return false }
+                                        world.handleDrop(token: token, toHotbarSlot: index)
+                                        return true
+                                    }
                                 }
                             }
                             .padding(.top, slot * 0.08)
@@ -640,9 +647,13 @@ struct InventorySheetView: View {
                 .padding(.vertical, 8)
             }
         }
+        .onAppear {
+            world.syncInventorySlots()
+        }
         .onDisappear {
             world.returnAllFromCrafting(personalCraftGrid)
             personalCraftGrid = Array(repeating: nil, count: 4)
+            world.syncInventorySlots()
         }
     }
 
@@ -1323,35 +1334,35 @@ struct CraftingSheetView: View {
                                 .foregroundStyle(labelColor)
                                 .padding(.top, 2)
 
-                            // Main inventory: ALWAYS 3x9 (ONLY items not in hotbar)
+                            // Main inventory: ALWAYS 3x9 (rearrangeable & mutually exclusive)
                             VStack(spacing: 0) {
                                 ForEach(0..<3, id: \.self) { row in
                                     HStack(spacing: 0) {
                                         ForEach(0..<9, id: \.self) { col in
                                             let idx = row * 9 + col
-                                            if idx < currentEntries.count {
-                                                let entry = currentEntries[idx]
-                                                Button {
-                                                    if let b = entry.item.blockValue { addToGrid(b) }
-                                                } label: {
-                                                    MinecraftSlotTile(item: entry.item,
-                                                                      quantity: entry.count,
-                                                                      showQuantity: world.gameMode == .survival,
-                                                                      isSelected: false)
-                                                        .frame(width: slot, height: slot)
-                                                }
-                                                .buttonStyle(.plain)
-                                                .draggable(entry.item.storageToken)
-                                            } else {
-                                                MinecraftSlotTile(item: nil, quantity: 0, showQuantity: false, isSelected: false)
+                                            let item = world.inventorySlots.indices.contains(idx) ? world.inventorySlots[idx] : nil
+                                            Button {
+                                                if let b = item?.blockValue { addToGrid(b) }
+                                            } label: {
+                                                MinecraftSlotTile(item: item,
+                                                                  quantity: item.map { world.count(for: $0) } ?? 0,
+                                                                  showQuantity: world.gameMode == .survival && item != nil,
+                                                                  isSelected: false)
                                                     .frame(width: slot, height: slot)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .draggable(item != nil ? "inv:\(idx)" : "")
+                                            .dropDestination(for: String.self) { tokens, _ in
+                                                guard let token = tokens.first, !token.isEmpty else { return false }
+                                                world.handleDrop(token: token, toInventorySlot: idx)
+                                                return true
                                             }
                                         }
                                     }
                                 }
                             }
 
-                            // Hotbar row: ALWAYS 1x9 (ONLY items in hotbar)
+                            // Hotbar row: ALWAYS 1x9 (rearrangeable & mutually exclusive)
                             HStack(spacing: 0) {
                                 ForEach(0..<9, id: \.self) { index in
                                     let item = world.hotbarSlots[index]
@@ -1369,7 +1380,12 @@ struct CraftingSheetView: View {
                                             .frame(width: slot, height: slot)
                                     }
                                     .buttonStyle(.plain)
-                                    .draggable(item?.storageToken ?? "")
+                                    .draggable(item != nil ? "hot:\(index)" : "")
+                                    .dropDestination(for: String.self) { tokens, _ in
+                                        guard let token = tokens.first, !token.isEmpty else { return false }
+                                        world.handleDrop(token: token, toHotbarSlot: index)
+                                        return true
+                                    }
                                 }
                             }
                             .padding(.top, slot * 0.08)
@@ -1389,9 +1405,13 @@ struct CraftingSheetView: View {
                 .padding(.vertical, 8)
             }
         }
+        .onAppear {
+            world.syncInventorySlots()
+        }
         .onDisappear {
             world.returnAllFromCrafting(craftingGrid)
             craftingGrid = Array(repeating: nil, count: 9)
+            world.syncInventorySlots()
         }
     }
 
@@ -1429,7 +1449,7 @@ struct CraftingSheetView: View {
         .buttonStyle(.plain)
         .dropDestination(for: String.self) { tokens, _ in
             guard let token = tokens.first,
-                  let item = HotbarItem(storageToken: token),
+                  let item = world.resolveDragItem(from: token),
                   let block = item.blockValue,
                   world.takeOneForCrafting(block) else { return false }
             if let prev = craftingGrid[index] {
@@ -1437,6 +1457,7 @@ struct CraftingSheetView: View {
             }
             craftingGrid[index] = block
             ghostRecipe = nil
+            world.syncInventorySlots()
             return true
         }
     }

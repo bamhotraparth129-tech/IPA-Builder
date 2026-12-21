@@ -41,6 +41,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
     @Published var hotbarSelection: Int = 0
     // Empty by default: every slot is user-configurable from the inventory.
     @Published var hotbarSlots: [HotbarItem?] = Array(repeating: nil, count: 9)
+    @Published var inventorySlots: [HotbarItem?] = Array(repeating: nil, count: 27)
     @Published var activeDimension: GameDimension = .overworld
     @Published var currentBiome: BiomeType = .plains
     @Published var discoveredBiomes: Set<String> = []
@@ -246,6 +247,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
     private var lastChunkMaintenanceTime: TimeInterval = 0
     private var lastBlockVisibilityUpdateTime: TimeInterval = 0
     private var lastSensorUpdateTime: TimeInterval = 0
+    private var lastHighlightUpdateTime: TimeInterval = 0
     private var mobSimulationAccumulator: Float = 0
     private var pendingNightCycle: Bool?
     private var pendingWeatherCycle = false
@@ -1000,10 +1002,155 @@ final class VoxelWorldController: NSObject, ObservableObject {
         hotbarSlots.contains(item)
     }
 
-    /// Move an item out of the hotbar compartment back into the inventory compartment.
+    /// Keep the 27-slot inventorySlots array synchronized with owned items and
+    /// strictly mutually exclusive with hotbarSlots (never appearing in both).
+    func syncInventorySlots() {
+        let hotbarSet = Set(hotbarSlots.compactMap { $0 })
+        // Remove empty stacks or items currently living in the hotbar
+        for i in inventorySlots.indices {
+            if let item = inventorySlots[i] {
+                if hotbarSet.contains(item) || (gameMode == .survival && count(for: item) <= 0) {
+                    inventorySlots[i] = nil
+                }
+            }
+        }
+        // Gather all items that should be placed in the inventory compartment
+        var present = Set(inventorySlots.compactMap { $0 })
+        var missing: [HotbarItem] = []
+        if gameMode == .creative {
+            for b in BlockType.allCases {
+                let it = HotbarItem.block(b)
+                if !hotbarSet.contains(it) && !present.contains(it) {
+                    missing.append(it)
+                    present.insert(it)
+                }
+            }
+            for f in FoodKind.allCases {
+                let it = HotbarItem.food(f)
+                if !hotbarSet.contains(it) && !present.contains(it) {
+                    missing.append(it)
+                    present.insert(it)
+                }
+            }
+            for p in PotionKind.allCases {
+                let it = HotbarItem.potion(p)
+                if !hotbarSet.contains(it) && !present.contains(it) {
+                    missing.append(it)
+                    present.insert(it)
+                }
+            }
+        } else {
+            for b in BlockType.allCases where count(for: b) > 0 {
+                let it = HotbarItem.block(b)
+                if !hotbarSet.contains(it) && !present.contains(it) {
+                    missing.append(it)
+                    present.insert(it)
+                }
+            }
+            for f in FoodKind.allCases where foodCount(for: f) > 0 {
+                let it = HotbarItem.food(f)
+                if !hotbarSet.contains(it) && !present.contains(it) {
+                    missing.append(it)
+                    present.insert(it)
+                }
+            }
+            for p in PotionKind.allCases where potionCount(for: p) > 0 {
+                let it = HotbarItem.potion(p)
+                if !hotbarSet.contains(it) && !present.contains(it) {
+                    missing.append(it)
+                    present.insert(it)
+                }
+            }
+        }
+        for item in missing {
+            if let emptyIdx = inventorySlots.firstIndex(where: { $0 == nil }) {
+                inventorySlots[emptyIdx] = item
+            } else {
+                break
+            }
+        }
+    }
+
+    /// Resolve a drag token ("inv:<idx>", "hot:<idx>", or raw storageToken) to a HotbarItem.
+    func resolveDragItem(from token: String) -> HotbarItem? {
+        if token.hasPrefix("inv:"), let idx = Int(token.dropFirst(4)), inventorySlots.indices.contains(idx) {
+            return inventorySlots[idx]
+        }
+        if token.hasPrefix("hot:"), let idx = Int(token.dropFirst(4)), hotbarSlots.indices.contains(idx) {
+            return hotbarSlots[idx]
+        }
+        return HotbarItem(storageToken: token)
+    }
+
+    /// Move or swap an item dragged from either compartment onto an inventory slot.
+    func handleDrop(token: String, toInventorySlot target: Int) {
+        guard inventorySlots.indices.contains(target) else { return }
+        if token.hasPrefix("inv:"), let from = Int(token.dropFirst(4)), inventorySlots.indices.contains(from) {
+            guard from != target else { return }
+            inventorySlots.swapAt(from, target)
+            SoundEngine.shared.play(.pickup)
+            return
+        }
+        if token.hasPrefix("hot:"), let from = Int(token.dropFirst(4)), hotbarSlots.indices.contains(from) {
+            let fromItem = hotbarSlots[from]
+            let targetItem = inventorySlots[target]
+            hotbarSlots[from] = targetItem
+            inventorySlots[target] = fromItem
+            selectedHotbarItem = hotbarSlots[hotbarSelection]
+            if let block = selectedHotbarItem?.blockValue { selectedBlock = block }
+            SoundEngine.shared.play(.pickup)
+            saveWorld()
+            return
+        }
+        if let item = HotbarItem(storageToken: token) {
+            if let existingHot = hotbarSlots.firstIndex(of: item) {
+                let targetItem = inventorySlots[target]
+                hotbarSlots[existingHot] = targetItem
+                inventorySlots[target] = item
+                selectedHotbarItem = hotbarSlots[hotbarSelection]
+                saveWorld()
+            } else if let existingInv = inventorySlots.firstIndex(of: item), existingInv != target {
+                inventorySlots.swapAt(existingInv, target)
+            }
+            SoundEngine.shared.play(.pickup)
+        }
+    }
+
+    /// Move or swap an item dragged from either compartment onto a hotbar slot.
+    func handleDrop(token: String, toHotbarSlot target: Int) {
+        guard hotbarSlots.indices.contains(target) else { return }
+        if token.hasPrefix("hot:"), let from = Int(token.dropFirst(4)), hotbarSlots.indices.contains(from) {
+            guard from != target else { return }
+            hotbarSlots.swapAt(from, target)
+            selectedHotbarItem = hotbarSlots[hotbarSelection]
+            if let block = selectedHotbarItem?.blockValue { selectedBlock = block }
+            SoundEngine.shared.play(.pickup)
+            saveWorld()
+            return
+        }
+        if token.hasPrefix("inv:"), let from = Int(token.dropFirst(4)), inventorySlots.indices.contains(from) {
+            let fromItem = inventorySlots[from]
+            let targetItem = hotbarSlots[target]
+            inventorySlots[from] = targetItem
+            hotbarSlots[target] = fromItem
+            selectedHotbarItem = hotbarSlots[hotbarSelection]
+            if let block = selectedHotbarItem?.blockValue { selectedBlock = block }
+            SoundEngine.shared.play(.pickup)
+            saveWorld()
+            return
+        }
+        if let item = HotbarItem(storageToken: token) {
+            assignToHotbar(item, slot: target)
+        }
+    }
+
+    /// Move an item out of the hotbar compartment back into the first empty inventory slot.
     func moveHotbarSlotToInventory(_ index: Int) {
-        guard hotbarSlots.indices.contains(index), hotbarSlots[index] != nil else { return }
+        guard hotbarSlots.indices.contains(index), let moved = hotbarSlots[index] else { return }
         hotbarSlots[index] = nil
+        if let emptyInv = inventorySlots.firstIndex(where: { $0 == nil }) {
+            inventorySlots[emptyInv] = moved
+        }
         if index == hotbarSelection { selectedHotbarItem = nil }
         SoundEngine.shared.play(.pickup)
         saveWorld()
@@ -1450,7 +1597,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
 
         sunLightNode.light = SCNLight()
         sunLightNode.light?.type = .directional
-        sunLightNode.light?.castsShadow = true
+        sunLightNode.light?.castsShadow = false
         sunLightNode.light?.shadowSampleCount = 4
         sunLightNode.light?.shadowRadius = 2.0
         scene.rootNode.addChildNode(sunLightNode)
@@ -1640,14 +1787,6 @@ final class VoxelWorldController: NSObject, ObservableObject {
         let isChunkMeshBlock = (-64...315).contains(coord.y) && !type.isTranslucent && type != .door && type != .bed
         if isChunkMeshBlock {
             if let existing = blockNodes.removeValue(forKey: coord) { existing.removeFromParentNode() }
-            if type.emitsLight && type != .redstoneLamp {
-                let lightAnchor = SCNNode()
-                lightAnchor.position = coord.scnVector
-                lightAnchor.name = "block_\(coord.x)_\(coord.y)_\(coord.z)"
-                configureBlockLight(on: lightAnchor, for: type)
-                blocksRootNode.addChildNode(lightAnchor)
-                blockNodes[coord] = lightAnchor
-            }
         } else if let existing = blockNodes[coord] {
             existing.geometry = sharedGeometries[type]
             existing.position = coord.scnVector
@@ -1722,13 +1861,19 @@ final class VoxelWorldController: NSObject, ObservableObject {
     private func updateWorldLoadProgress() {
         guard isWorldLoading else { return }
         let total = max(1, streamDesired.count)
-        let ready = streamDesired.intersection(loadedChunks).filter { chunkMeshNodes[$0] != nil }.count
-        let pct = min(1.0, Double(ready) / Double(total))
-        if abs(worldLoadProgress - pct) >= 0.01 || ready >= total {
+        let loadedCount = streamDesired.intersection(loadedChunks).count
+        let meshedCount = streamDesired.filter { chunkMeshNodes[$0] != nil }.count
+        let effectiveProgress = (Double(loadedCount) * 0.55 + Double(meshedCount) * 0.45) / Double(total)
+        let pct = min(1.0, max(worldLoadProgress, effectiveProgress))
+        if abs(worldLoadProgress - pct) >= 0.005 || (loadedCount >= total && chunkMeshInstalls.isEmpty && chunkJobsInFlight.isEmpty) {
             worldLoadProgress = pct
         }
-        worldLoadStage = ready < total ? "Building terrain" : "Starting game"
-        if ready >= total && chunkMeshInstalls.isEmpty {
+        if loadedCount < total {
+            worldLoadStage = "Building terrain (\(loadedCount)/\(total))"
+        } else if !chunkMeshInstalls.isEmpty || !chunkJobsInFlight.isEmpty {
+            worldLoadStage = "Preparing chunks"
+        } else {
+            worldLoadStage = "Starting game"
             worldLoadProgress = 1.0
             isWorldLoading = false
             applyRestoredBlockVisualStates()
@@ -2144,7 +2289,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
         statusMessage = "Building terrain…"
         // Safety fallback: never leave the player stuck on the loading screen
         // if a background chunk finishes slightly later.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45.0) { [weak self] in
             guard let self, self.isWorldLoading else { return }
             self.worldLoadProgress = 1.0
             self.isWorldLoading = false
@@ -2511,7 +2656,17 @@ final class VoxelWorldController: NSObject, ObservableObject {
                 self.chunkJobsInFlight.remove(chunk)
                 self.blocks.reserveCapacity(self.blocks.count + parsedEdits.count)
                 for (coord, type) in parsedEdits {
-                    self.applyMirroredEdit(coord, type)
+                    if let type {
+                        let isOpaqueChunkBlock = (-64...315).contains(coord.y) && !type.isTranslucent && type != .door && type != .bed
+                        if isOpaqueChunkBlock {
+                            self.blocks[coord] = type
+                        } else {
+                            self.applyMirroredEdit(coord, type)
+                        }
+                    } else {
+                        self.blocks.removeValue(forKey: coord)
+                        if let node = self.blockNodes.removeValue(forKey: coord) { node.removeFromParentNode() }
+                    }
                 }
                 for (coord, stage) in parsedCrops {
                     self.cropStages[coord] = stage
@@ -2526,6 +2681,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
                     self.spawnElderGuardian(at: pos)
                 }
                 self.loadedChunks.insert(chunk)
+                if self.isWorldLoading { self.updateWorldLoadProgress() }
                 if self.streamDesired.contains(chunk) {
                     self.chunkMeshInstalls.removeAll { $0.0 == chunk }
                     self.chunkMeshInstalls.append((chunk, mesh))
@@ -4793,22 +4949,11 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     private func configureBlockLight(on node: SCNNode, for type: BlockType) {
-        node.childNodes.filter { $0.name == "block_light" }.forEach { $0.removeFromParentNode() }
-        if type.emitsLight && type != .redstoneLamp {
-            let lightNode = SCNNode()
-            lightNode.name = "block_light"
-            let light = SCNLight()
-            light.type = .omni
-            light.intensity = (type == .torch || type == .soulTorch) ? 420 : 280
-            light.attenuationStartDistance = 1
-            light.attenuationEndDistance = 8
-            if type == .soulTorch { light.color = UIColor(red: 0.35, green: 0.88, blue: 1.0, alpha: 1.0) }
-            else if type == .endCrystal || type == .portal { light.color = UIColor(red: 0.80, green: 0.44, blue: 1.0, alpha: 1.0) }
-            else if type == .seaLantern { light.color = UIColor(red: 0.72, green: 0.96, blue: 1.0, alpha: 1.0) }
-            else if type == .redstoneDust { light.color = UIColor(red: 1.0, green: 0.18, blue: 0.14, alpha: 1.0) }
-            else { light.color = UIColor(red: 1.0, green: 0.72, blue: 0.28, alpha: 1.0) }
-            lightNode.light = light
-            node.addChildNode(lightNode)
+        // Per-block dynamic SCNLight(.omni) nodes cripple mobile SceneKit/Metal
+        // (forward-rendered lights × every triangle). Keep only material emission
+        // on glowing blocks and remove any legacy light child nodes.
+        for child in node.childNodes where child.name == "block_light" {
+            child.removeFromParentNode()
         }
     }
 
@@ -6133,6 +6278,9 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     private func updateCrosshairHighlight() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastHighlightUpdateTime >= 0.10 else { return }
+        lastHighlightUpdateTime = now
         guard let view = activeSceneView, let camera = view.pointOfView,
               view.bounds.width > 0, view.bounds.height > 0 else { return }
         let point = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
