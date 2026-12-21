@@ -413,6 +413,7 @@ struct VoxelGameView: View {
                 MinervaMainMenuView(
                     world: world,
                     onPlay: {
+                        world.ensureWorldLoadedForPlay()
                         world.resumeGame()
                         isShowingMainMenu = false
                     },
@@ -428,8 +429,9 @@ struct VoxelGameView: View {
                     stage: world.worldLoadStage,
                     progress: world.worldLoadProgress
                 )
+                .zIndex(100)
                 .transition(.opacity)
-            }
+            } else {
 
             Image(systemName: "plus")
                 .font(.system(size: 20, weight: .bold))
@@ -645,6 +647,7 @@ struct VoxelGameView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 8)
                 .padding(.bottom, 6)
+            }
             }
             }
         }
@@ -906,44 +909,51 @@ struct VoxelCraftApp: App {
 
 // MARK: - Classic Minecraft Dirt Loading Screen
 
+private struct MinervaDirtTileBackground: View {
+    var body: some View {
+        Canvas { context, size in
+            let tile: CGFloat = 32
+            let colors: [Color] = [
+                Color(red: 0.14, green: 0.10, blue: 0.07),
+                Color(red: 0.18, green: 0.12, blue: 0.08),
+                Color(red: 0.11, green: 0.08, blue: 0.05),
+                Color(red: 0.21, green: 0.15, blue: 0.10),
+                Color(red: 0.15, green: 0.11, blue: 0.07),
+            ]
+            let cols = Int(ceil(size.width / tile)) + 1
+            let rows = Int(ceil(size.height / tile)) + 1
+            let sub: CGFloat = tile / 4
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    for sr in 0..<4 {
+                        for sc in 0..<4 {
+                            let hash = abs((c * 73856093) ^ (r * 19349663) ^ (sc * 83492791) ^ (sr * 2971215073))
+                            let color = colors[hash % colors.count]
+                            let rect = CGRect(
+                                x: CGFloat(c) * tile + CGFloat(sc) * sub,
+                                y: CGFloat(r) * tile + CGFloat(sr) * sub,
+                                width: sub + 0.5,
+                                height: sub + 0.5
+                            )
+                            context.fill(Path(rect), with: .color(color))
+                        }
+                    }
+                }
+            }
+        }
+        .drawingGroup()
+        .ignoresSafeArea()
+    }
+}
+
 private struct MinervaDirtLoadingScreen: View {
     let stage: String
     let progress: Double
 
     var body: some View {
         ZStack {
-            // Tiled dark dirt-block pixel background (matching classic Minecraft)
-            Canvas { context, size in
-                let tile: CGFloat = 32
-                let colors: [Color] = [
-                    Color(red: 0.14, green: 0.10, blue: 0.07),
-                    Color(red: 0.18, green: 0.12, blue: 0.08),
-                    Color(red: 0.11, green: 0.08, blue: 0.05),
-                    Color(red: 0.21, green: 0.15, blue: 0.10),
-                    Color(red: 0.15, green: 0.11, blue: 0.07),
-                ]
-                let cols = Int(ceil(size.width / tile)) + 1
-                let rows = Int(ceil(size.height / tile)) + 1
-                let sub: CGFloat = tile / 4
-                for r in 0..<rows {
-                    for c in 0..<cols {
-                        for sr in 0..<4 {
-                            for sc in 0..<4 {
-                                let hash = abs((c * 73856093) ^ (r * 19349663) ^ (sc * 83492791) ^ (sr * 2971215073))
-                                let color = colors[hash % colors.count]
-                                let rect = CGRect(
-                                    x: CGFloat(c) * tile + CGFloat(sc) * sub,
-                                    y: CGFloat(r) * tile + CGFloat(sr) * sub,
-                                    width: sub + 0.5,
-                                    height: sub + 0.5
-                                )
-                                context.fill(Path(rect), with: .color(color))
-                            }
-                        }
-                    }
-                }
-            }
-            .ignoresSafeArea()
+            // Cached tiled dark dirt-block pixel background (matching classic Minecraft)
+            MinervaDirtTileBackground()
 
             Color.black.opacity(0.28)
                 .ignoresSafeArea()
@@ -968,7 +978,8 @@ private struct MinervaDirtLoadingScreen: View {
                         .frame(width: 220, height: 6)
                     Rectangle()
                         .fill(Color(red: 0.34, green: 0.90, blue: 0.25))
-                        .frame(width: max(8, 220 * min(1.0, max(0.0, progress))), height: 6)
+                        .frame(width: max(4, 220 * min(1.0, max(0.0, progress))), height: 6)
+                        .animation(.linear(duration: 0.12), value: progress)
                 }
             }
         }

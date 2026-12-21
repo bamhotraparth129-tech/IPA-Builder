@@ -183,6 +183,9 @@ final class VoxelWorldController: NSObject, ObservableObject {
     private var chunkMeshInstalls: [(ChunkCoord, MVChunkMesh)] = []
     private var dirtyChunkMeshes: Set<ChunkCoord> = []
     private var chunkMeshesInFlight: Set<ChunkCoord> = []
+    private var pendingBlockMirrors: [(chunk: ChunkCoord, edits: [(BlockCoord, BlockType?)], index: Int)] = []
+    private var pendingBlockRemovals: [(coords: [BlockCoord], index: Int)] = []
+    private var chunkBlockCoords: [ChunkCoord: [BlockCoord]] = [:]
     private var lastChunkInstallTime: TimeInterval = 0
     private var lastMeshInstallFrameTime: TimeInterval = 0
     private var savePending = false
@@ -290,9 +293,8 @@ final class VoxelWorldController: NSObject, ObservableObject {
         scene.rootNode.addChildNode(remotePeerNode)
         scene.rootNode.addChildNode(highlightNode)
 
-        // Deferred + asynchronous: init must return immediately so the menu
-        // (and first frame) never wait on save decoding / world generation.
-        beginLoadingWorld()
+        // Wait until the player enters a world (Play / Select / Create) so the
+        // main menu opens instantly and the dirt loading screen displays cleanly.
     }
 
     private func seedStartingInventory() {
@@ -1668,9 +1670,15 @@ final class VoxelWorldController: NSObject, ObservableObject {
         statusMessage = "Created \(worldName(for: activeSlot)) · Seed \(worldSeed)"
     }
 
+    func ensureWorldLoadedForPlay() {
+        if !worldLoadStarted {
+            beginLoadingWorld()
+        }
+    }
+
     func selectWorldSlot(_ slot: Int) {
         guard (1...3).contains(slot) else { return }
-        guard slot != activeSlot else { return }
+        guard slot != activeSlot || !worldLoadStarted else { return }
         saveWorld()
         flushPendingSave()
         saveQueue.sync {}
@@ -1818,7 +1826,8 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     private func pumpDirtyChunkMeshes() {
-        while chunkMeshesInFlight.count < 2, let chunk = dirtyChunkMeshes.first {
+        let maxInFlight = isWorldLoading ? 2 : 1
+        while chunkMeshesInFlight.count < maxInFlight, let chunk = dirtyChunkMeshes.first {
             dirtyChunkMeshes.remove(chunk)
             if chunkMeshesInFlight.contains(chunk) { dirtyChunkMeshes.insert(chunk); break }
             chunkMeshesInFlight.insert(chunk)
@@ -1852,7 +1861,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
             updateWorldLoadProgress()
             return
         }
-        if now - lastChunkInstallTime < 0.008 { return }
+        if now - lastChunkInstallTime < 0.016 { return }
         lastChunkInstallTime = now
         let (chunk, mesh) = chunkMeshInstalls.removeFirst()
         installChunkMesh(chunk, mesh)
@@ -1860,7 +1869,11 @@ final class VoxelWorldController: NSObject, ObservableObject {
 
     private func updateWorldLoadProgress() {
         guard isWorldLoading else { return }
-        let total = max(1, streamDesired.count)
+        guard !streamDesired.isEmpty else {
+            worldLoadStage = "Building terrain"
+            return
+        }
+        let total = streamDesired.count
         let loadedCount = streamDesired.intersection(loadedChunks).count
         let meshedCount = streamDesired.filter { chunkMeshNodes[$0] != nil }.count
         let effectiveProgress = (Double(loadedCount) * 0.55 + Double(meshedCount) * 0.45) / Double(total)
@@ -2021,12 +2034,11 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     private func pumpChunkStreaming() {
-        var started = 0
-        while started < 2, let next = pendingChunkJobs.first {
+        let maxInFlight = isWorldLoading ? 3 : 1
+        while chunkJobsInFlight.count < maxInFlight, let next = pendingChunkJobs.first {
             pendingChunkJobs.removeFirst()
             if loadedChunks.contains(next) || chunkJobsInFlight.contains(next) { continue }
             guard streamDesired.contains(next) else { continue }
-            started += 1
             generateChunk(next)
         }
     }
@@ -2057,6 +2069,8 @@ final class VoxelWorldController: NSObject, ObservableObject {
         guard !worldLoadStarted else { return }
         worldLoadStarted = true
         isWorldLoading = true
+        worldLoadProgress = 0.02
+        worldLoadStage = "Building terrain"
         statusMessage = "Loading world\u{2026}"
         let url = saveURL
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2088,6 +2102,9 @@ final class VoxelWorldController: NSObject, ObservableObject {
         chunkMeshInstalls.removeAll()
         dirtyChunkMeshes.removeAll()
         chunkMeshesInFlight.removeAll()
+        pendingBlockMirrors.removeAll()
+        pendingBlockRemovals.removeAll()
+        chunkBlockCoords.removeAll()
 
         clearAllBlockNodes()
         clearAllChunkMeshes()
@@ -2654,19 +2671,8 @@ final class VoxelWorldController: NSObject, ObservableObject {
             }
             DispatchQueue.main.async {
                 self.chunkJobsInFlight.remove(chunk)
-                self.blocks.reserveCapacity(self.blocks.count + parsedEdits.count)
-                for (coord, type) in parsedEdits {
-                    if let type {
-                        let isOpaqueChunkBlock = (-64...315).contains(coord.y) && !type.isTranslucent && type != .door && type != .bed
-                        if isOpaqueChunkBlock {
-                            self.blocks[coord] = type
-                        } else {
-                            self.applyMirroredEdit(coord, type)
-                        }
-                    } else {
-                        self.blocks.removeValue(forKey: coord)
-                        if let node = self.blockNodes.removeValue(forKey: coord) { node.removeFromParentNode() }
-                    }
+                if !parsedEdits.isEmpty && self.streamDesired.contains(chunk) {
+                    self.pendingBlockMirrors.append((chunk: chunk, edits: parsedEdits, index: 0))
                 }
                 for (coord, stage) in parsedCrops {
                     self.cropStages[coord] = stage
@@ -3122,16 +3128,65 @@ final class VoxelWorldController: NSObject, ObservableObject {
     private func unloadChunk(_ chunk: ChunkCoord) {
         chunkMeshNodes[chunk]?.removeFromParentNode()
         chunkMeshNodes.removeValue(forKey: chunk)
+        pendingBlockMirrors.removeAll { $0.chunk == chunk }
+        if let coords = chunkBlockCoords.removeValue(forKey: chunk), !coords.isEmpty {
+            pendingBlockRemovals.append((coords: coords, index: 0))
+        }
+    }
 
-        let minX = chunk.cx * chunkSize
-        let maxX = minX + chunkSize - 1
-        let minZ = chunk.cz * chunkSize
-        let maxZ = minZ + chunkSize - 1
+    private func processPendingBlockMirrors(budget: Int) {
+        var remaining = budget
+        while remaining > 0 && !pendingBlockMirrors.isEmpty {
+            var item = pendingBlockMirrors[0]
+            let end = min(item.edits.count, item.index + remaining)
+            var tracked = chunkBlockCoords[item.chunk] ?? []
+            if tracked.isEmpty { tracked.reserveCapacity(item.edits.count) }
+            blocks.reserveCapacity(blocks.count + (end - item.index))
+            for i in item.index..<end {
+                let (coord, type) = item.edits[i]
+                if let type {
+                    let isOpaqueChunkBlock = (-64...315).contains(coord.y) && !type.isTranslucent && type != .door && type != .bed
+                    if isOpaqueChunkBlock {
+                        blocks[coord] = type
+                    } else {
+                        applyMirroredEdit(coord, type)
+                    }
+                    tracked.append(coord)
+                } else {
+                    blocks.removeValue(forKey: coord)
+                    if let node = blockNodes.removeValue(forKey: coord) { node.removeFromParentNode() }
+                }
+            }
+            chunkBlockCoords[item.chunk] = tracked
+            remaining -= (end - item.index)
+            if end >= item.edits.count {
+                pendingBlockMirrors.removeFirst()
+            } else {
+                item.index = end
+                pendingBlockMirrors[0] = item
+            }
+        }
+    }
 
-        for coord in blocks.keys where coord.x >= minX && coord.x <= maxX && coord.z >= minZ && coord.z <= maxZ && !modifiedCoords.contains(coord) {
-            blocks.removeValue(forKey: coord)
-            blockNodes[coord]?.removeFromParentNode()
-            blockNodes.removeValue(forKey: coord)
+    private func processPendingBlockRemovals(budget: Int) {
+        var remaining = budget
+        while remaining > 0 && !pendingBlockRemovals.isEmpty {
+            var item = pendingBlockRemovals[0]
+            let end = min(item.coords.count, item.index + remaining)
+            for i in item.index..<end {
+                let coord = item.coords[i]
+                if !modifiedCoords.contains(coord) {
+                    blocks.removeValue(forKey: coord)
+                    if let node = blockNodes.removeValue(forKey: coord) { node.removeFromParentNode() }
+                }
+            }
+            remaining -= (end - item.index)
+            if end >= item.coords.count {
+                pendingBlockRemovals.removeFirst()
+            } else {
+                item.index = end
+                pendingBlockRemovals[0] = item
+            }
         }
     }
 
@@ -5253,6 +5308,8 @@ final class VoxelWorldController: NSObject, ObservableObject {
             lastFrameTime = time
             fpsWindowStartTime = 0
             fpsFrameCount = 0
+            processPendingBlockMirrors(budget: 12000)
+            processPendingBlockRemovals(budget: 6000)
             pumpDirtyChunkMeshes()
             pumpChunkStreaming()
             processChunkMeshInstalls()
@@ -5265,6 +5322,8 @@ final class VoxelWorldController: NSObject, ObservableObject {
             fpsFrameCount = 0
             return
         }
+        processPendingBlockMirrors(budget: 1500)
+        processPendingBlockRemovals(budget: 1500)
         reconcileHotbarInventory()
         let dt: Float
         if let prev = lastFrameTime { dt = min(0.05, max(0.001, Float(time - prev))) } else { dt = 0.016 }
