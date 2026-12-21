@@ -247,142 +247,312 @@ struct InventorySheetView: View {
         return out
     }
 
+    // Classic Minecraft panel colors
+    private let panelFill = Color(red: 0.776, green: 0.776, blue: 0.776)     // #C6C6C6
+    private let slotFill = Color(red: 0.545, green: 0.545, blue: 0.545)      // #8B8B8B
+    private let bevelDark = Color(red: 0.216, green: 0.216, blue: 0.216)     // #373737
+    private let bevelLight = Color.white                                     // #FFFFFF
+    private let panelLabelColor = Color(red: 0.25, green: 0.25, blue: 0.25)  // #404040
+
+    @ViewBuilder
+    private func classicBeveledBox(size: CGFloat, fill: Color? = nil, isSelected: Bool = false) -> some View {
+        ZStack {
+            (fill ?? slotFill)
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: size))
+                path.addLine(to: CGPoint(x: 0, y: 0))
+                path.addLine(to: CGPoint(x: size, y: 0))
+            }
+            .stroke(bevelDark, lineWidth: 1.5)
+            Path { path in
+                path.move(to: CGPoint(x: size, y: 0))
+                path.addLine(to: CGPoint(x: size, y: size))
+                path.addLine(to: CGPoint(x: 0, y: size))
+            }
+            .stroke(bevelLight, lineWidth: 1.5)
+            if isSelected {
+                Rectangle().stroke(Color.white, lineWidth: 2)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+
     var body: some View {
-        NavigationStack {
-            GeometryReader { proxy in
-                let slot = min((proxy.size.width - 58) / 9, 38)
-                ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .top, spacing: 8) {
-                        VStack(spacing: 3) {
-                            let armorSymbols = ["crown.fill", "shield.fill", "figure.stand", "shoe.fill"]
-                            ForEach(0..<4, id: \.self) { index in
-                                ZStack {
-                                    Rectangle().fill(Color(red: 0.54, green: 0.54, blue: 0.54))
-                                    Image(systemName: armorSymbols[index])
-                                        .font(.system(size: slot * 0.34, weight: .regular))
-                                        .foregroundStyle(Color(white: 0.72))
-                                }
-                                .frame(width: slot * 0.68, height: slot * 0.68)
-                                .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
-                                .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
-                            }
+        GeometryReader { proxy in
+            let maxSlotByW = (proxy.size.width - 40) / 9.2
+            let maxSlotByH = (proxy.size.height - 52) / 9.0
+            let slot = max(24, min(maxSlotByW, maxSlotByH, 36))
+            let panelWidth = slot * 9 + 14
+            let armorLabels = ["Helmet", "Chestplate", "Leggings", "Boots"]
+            let currentEntries = Array(gridItems.prefix(27))
+
+            ZStack {
+                Color.black.opacity(0.62)
+                    .ignoresSafeArea()
+
+                VStack(spacing: 8) {
+                    // Compact top controls outside the classic Minecraft panel
+                    HStack {
+                        Button(selectedTab == .gear ? "Back to Inventory" : "Equipment & XP") {
+                            selectedTab = (selectedTab == .gear) ? .all : .gear
                         }
-                        ZStack {
-                            Rectangle().fill(Color(red: 0.68, green: 0.68, blue: 0.68))
-                            VStack(spacing: 0) {
-                                Rectangle().fill(Color(red: 0.63, green: 0.43, blue: 0.29))
-                                    .frame(width: slot * 0.62, height: slot * 0.62)
-                                    .overlay(alignment: .top) { Rectangle().fill(Color(red: 0.25, green: 0.16, blue: 0.11)).frame(height: slot * 0.13) }
-                                HStack(spacing: 0) {
-                                    Rectangle().fill(Color(red: 0.22, green: 0.48, blue: 0.43)).frame(width: slot * 0.28)
-                                    Rectangle().fill(Color(red: 0.18, green: 0.43, blue: 0.39)).frame(width: slot * 0.62, height: slot * 0.92)
-                                    Rectangle().fill(Color(red: 0.22, green: 0.48, blue: 0.43)).frame(width: slot * 0.28)
-                                }
-                                HStack(spacing: slot * 0.08) {
-                                    Rectangle().fill(Color(red: 0.20, green: 0.25, blue: 0.55)).frame(width: slot * 0.37, height: slot * 0.92)
-                                    Rectangle().fill(Color(red: 0.20, green: 0.25, blue: 0.55)).frame(width: slot * 0.37, height: slot * 0.92)
-                                }
-                            }
-                            .frame(height: slot * 2.75)
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+
+                        Spacer()
+
+                        Button("Done") { dismiss() }
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .frame(maxWidth: max(panelWidth, 320))
+
+                    if selectedTab == .gear {
+                        NavigationStack {
+                            gearAndAchievementsList
                         }
-                        .frame(width: slot * 1.8, height: slot * 3.0)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Crafting").font(.system(size: 12, design: .monospaced))
-                            HStack(spacing: 5) {
-                                LazyVGrid(columns: [GridItem(.fixed(slot * 0.68), spacing: 2), GridItem(.fixed(slot * 0.68), spacing: 2)], spacing: 2) {
+                        .frame(maxWidth: 520, maxHeight: proxy.size.height - 64)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        // Classic Minecraft inventory window
+                        VStack(alignment: .leading, spacing: slot * 0.22) {
+                            // Top row: 4 armor slots | black player preview | shield offhand | 2x2 Crafting + arrow + output + recipe book
+                            HStack(alignment: .top, spacing: 0) {
+                                // Left: 4 armor slots stacked flush
+                                VStack(spacing: 0) {
                                     ForEach(0..<4, id: \.self) { index in
-                                        Button { personalCraftGrid[index] = nil } label: {
-                                            ZStack {
-                                                Rectangle().fill(Color(red: 0.54, green: 0.54, blue: 0.54))
-                                                if let block = personalCraftGrid[index] {
-                                                    Image(uiImage: block.previewImage).interpolation(.none).resizable().scaledToFit().padding(7)
+                                        ZStack {
+                                            classicBeveledBox(size: slot)
+                                            Image(systemName: index == 0 ? "crown" : (index == 1 ? "tshirt" : (index == 2 ? "figure.stand" : "shoe")))
+                                                .font(.system(size: slot * 0.42, weight: .regular))
+                                                .foregroundStyle(Color(white: 0.36))
+                                                .accessibilityLabel(armorLabels[index])
+                                        }
+                                    }
+                                }
+
+                                // Player preview box (black background, exact 4 * slot height)
+                                ZStack {
+                                    Color.black
+                                    VStack(spacing: 0) {
+                                        // Head
+                                        Rectangle()
+                                            .fill(Color(red: 0.63, green: 0.43, blue: 0.29))
+                                            .frame(width: slot * 0.72, height: slot * 0.72)
+                                            .overlay(alignment: .top) {
+                                                Rectangle()
+                                                    .fill(Color(red: 0.25, green: 0.16, blue: 0.11))
+                                                    .frame(height: slot * 0.20)
+                                            }
+                                            .overlay(alignment: .center) {
+                                                HStack(spacing: slot * 0.16) {
+                                                    Rectangle().fill(Color.white).frame(width: slot * 0.14, height: slot * 0.10)
+                                                        .overlay(alignment: .trailing) { Rectangle().fill(Color(red: 0.22, green: 0.24, blue: 0.62)).frame(width: slot * 0.07) }
+                                                    Rectangle().fill(Color.white).frame(width: slot * 0.14, height: slot * 0.10)
+                                                        .overlay(alignment: .leading) { Rectangle().fill(Color(red: 0.22, green: 0.24, blue: 0.62)).frame(width: slot * 0.07) }
+                                                }
+                                                .offset(y: slot * 0.06)
+                                            }
+                                        // Torso & arms
+                                        HStack(spacing: 0) {
+                                            VStack(spacing: 0) {
+                                                Rectangle().fill(Color(red: 0.0, green: 0.68, blue: 0.68)).frame(width: slot * 0.32, height: slot * 0.36)
+                                                Rectangle().fill(Color(red: 0.63, green: 0.43, blue: 0.29)).frame(width: slot * 0.32, height: slot * 0.72)
+                                            }
+                                            Rectangle().fill(Color(red: 0.0, green: 0.62, blue: 0.62)).frame(width: slot * 0.72, height: slot * 1.08)
+                                            VStack(spacing: 0) {
+                                                Rectangle().fill(Color(red: 0.0, green: 0.68, blue: 0.68)).frame(width: slot * 0.32, height: slot * 0.36)
+                                                Rectangle().fill(Color(red: 0.63, green: 0.43, blue: 0.29)).frame(width: slot * 0.32, height: slot * 0.72)
+                                            }
+                                        }
+                                        // Legs
+                                        HStack(spacing: 0) {
+                                            Rectangle().fill(Color(red: 0.20, green: 0.24, blue: 0.60)).frame(width: slot * 0.36, height: slot * 1.08)
+                                            Rectangle().fill(Color(red: 0.17, green: 0.21, blue: 0.54)).frame(width: slot * 0.36, height: slot * 1.08)
+                                        }
+                                        .overlay(alignment: .bottom) {
+                                            Rectangle().fill(Color(white: 0.25)).frame(height: slot * 0.14)
+                                        }
+                                    }
+                                    .frame(height: slot * 3.1)
+                                }
+                                .frame(width: slot * 2.75, height: slot * 4)
+                                .overlay(
+                                    Rectangle()
+                                        .stroke(bevelLight, lineWidth: 1.5)
+                                )
+                                .padding(.leading, 1)
+
+                                // Off-hand shield slot pinned to bottom row next to player preview
+                                VStack {
+                                    Spacer(minLength: 0)
+                                    ZStack {
+                                        classicBeveledBox(size: slot)
+                                        Image(systemName: "shield")
+                                            .font(.system(size: slot * 0.42, weight: .regular))
+                                            .foregroundStyle(Color(white: 0.36))
+                                    }
+                                }
+                                .frame(height: slot * 4)
+                                .padding(.leading, 1)
+
+                                Spacer(minLength: slot * 0.25)
+
+                                // Right: Crafting label + 2x2 grid + arrow + output + recipe book button
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Crafting")
+                                        .font(.system(size: max(10, slot * 0.34), weight: .regular, design: .monospaced))
+                                        .foregroundStyle(panelLabelColor)
+                                        .padding(.top, slot * 0.12)
+
+                                    HStack(alignment: .center, spacing: slot * 0.16) {
+                                        VStack(spacing: 0) {
+                                            ForEach(0..<2, id: \.self) { row in
+                                                HStack(spacing: 0) {
+                                                    ForEach(0..<2, id: \.self) { col in
+                                                        let index = row * 2 + col
+                                                        Button { personalCraftGrid[index] = nil } label: {
+                                                            ZStack {
+                                                                classicBeveledBox(size: slot)
+                                                                if let block = personalCraftGrid[index] {
+                                                                    Image(uiImage: block.previewImage)
+                                                                        .interpolation(.none)
+                                                                        .resizable()
+                                                                        .scaledToFit()
+                                                                        .padding(slot * 0.22)
+                                                                }
+                                                            }
+                                                            .frame(width: slot, height: slot)
+                                                        }
+                                                        .buttonStyle(.plain)
+                                                        .dropDestination(for: String.self) { tokens, _ in
+                                                            guard let token = tokens.first,
+                                                                  let item = HotbarItem(storageToken: token),
+                                                                  let block = item.blockValue else { return false }
+                                                            personalCraftGrid[index] = block
+                                                            return true
+                                                        }
+                                                    }
                                                 }
                                             }
-                                            .frame(width: slot * 0.68, height: slot * 0.68)
-                                            .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
-                                            .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
+                                        }
+
+                                        Image(systemName: "arrow.right")
+                                            .font(.system(size: max(12, slot * 0.48), weight: .bold))
+                                            .foregroundStyle(Color(red: 0.50, green: 0.50, blue: 0.50))
+
+                                        let matched = CraftCatalog.all.first {
+                                            ClassicCraftingPatterns.matches([personalCraftGrid[0], personalCraftGrid[1], nil, personalCraftGrid[2], personalCraftGrid[3], nil, nil, nil, nil], recipe: $0)
+                                        }
+                                        Button {
+                                            if let recipe = matched, world.canCraft(recipe) {
+                                                world.craft(recipe)
+                                                personalCraftGrid = Array(repeating: nil, count: 4)
+                                            }
+                                        } label: {
+                                            ZStack {
+                                                classicBeveledBox(size: slot)
+                                                if let recipe = matched {
+                                                    Image(uiImage: recipe.foodOutput?.previewImage ?? recipe.output.previewImage)
+                                                        .interpolation(.none)
+                                                        .resizable()
+                                                        .scaledToFit()
+                                                        .padding(slot * 0.22)
+                                                }
+                                            }
+                                            .frame(width: slot, height: slot)
                                         }
                                         .buttonStyle(.plain)
-                                        .dropDestination(for: String.self) { tokens, _ in
-                                            guard let token = tokens.first, let item = HotbarItem(storageToken: token), let block = item.blockValue else { return false }
-                                            personalCraftGrid[index] = block
-                                            return true
+                                    }
+
+                                    // Recipe book button below the 2x2 crafting grid (opens full crafting sheet)
+                                    Button {
+                                        dismiss()
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                            world.showCraftSheet = true
+                                        }
+                                    } label: {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 4)
+                                                .fill(panelFill)
+                                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.black.opacity(0.65), lineWidth: 1.5))
+                                            Image(systemName: "book.closed.fill")
+                                                .font(.system(size: slot * 0.44, weight: .bold))
+                                                .foregroundStyle(Color(red: 0.22, green: 0.62, blue: 0.22))
+                                        }
+                                        .frame(width: slot * 1.05, height: slot * 0.88)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.top, slot * 0.22)
+                                }
+                            }
+                            .frame(width: slot * 9)
+
+                            // Main inventory: ALWAYS 3 rows x 9 columns (27 slots)
+                            VStack(spacing: 0) {
+                                ForEach(0..<3, id: \.self) { row in
+                                    HStack(spacing: 0) {
+                                        ForEach(0..<9, id: \.self) { col in
+                                            let idx = row * 9 + col
+                                            if idx < currentEntries.count {
+                                                let entry = currentEntries[idx]
+                                                Button { world.assignToHotbar(entry.item, slot: world.hotbarSelection) } label: {
+                                                    MinecraftSlotTile(item: entry.item,
+                                                                      quantity: entry.count,
+                                                                      showQuantity: world.gameMode == .survival,
+                                                                      isSelected: false)
+                                                        .frame(width: slot, height: slot)
+                                                }
+                                                .buttonStyle(.plain)
+                                                .draggable(entry.item.storageToken)
+                                            } else {
+                                                MinecraftSlotTile(item: nil,
+                                                                  quantity: 0,
+                                                                  showQuantity: false,
+                                                                  isSelected: false)
+                                                    .frame(width: slot, height: slot)
+                                            }
                                         }
                                     }
                                 }
-                                Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                                Button {
-                                    let grid = [personalCraftGrid[0], personalCraftGrid[1], nil, personalCraftGrid[2], personalCraftGrid[3], nil, nil, nil, nil]
-                                    if let recipe = CraftCatalog.all.first(where: { ClassicCraftingPatterns.matches(grid, recipe: $0) }), world.canCraft(recipe) {
-                                        world.craft(recipe)
-                                        personalCraftGrid = Array(repeating: nil, count: 4)
+                            }
+
+                            // Hotbar row: ALWAYS 1 row x 9 columns separated by a subtle gap
+                            HStack(spacing: 0) {
+                                ForEach(0..<9, id: \.self) { index in
+                                    let item = world.hotbarSlots[index]
+                                    Button { world.selectHotbarSlot(index) } label: {
+                                        MinecraftSlotTile(item: item,
+                                                          quantity: item.map { world.count(for: $0) } ?? 0,
+                                                          showQuantity: world.gameMode == .survival && item != nil,
+                                                          isSelected: world.hotbarSelection == index)
+                                            .frame(width: slot, height: slot)
                                     }
-                                } label: {
-                                    ZStack {
-                                        Rectangle().fill(Color(red: 0.54, green: 0.54, blue: 0.54))
-                                        if let recipe = CraftCatalog.all.first(where: { ClassicCraftingPatterns.matches([personalCraftGrid[0], personalCraftGrid[1], nil, personalCraftGrid[2], personalCraftGrid[3], nil, nil, nil, nil], recipe: $0) }) {
-                                            Image(uiImage: recipe.foodOutput?.previewImage ?? recipe.output.previewImage)
-                                                .interpolation(.none).resizable().scaledToFit().padding(8)
-                                        }
-                                    }
-                                    .frame(width: slot * 0.85, height: slot * 0.85)
-                                    .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 2).padding(1))
-                                    .overlay(Rectangle().stroke(Color.black.opacity(0.65), lineWidth: 1))
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
+                            .padding(.top, slot * 0.08)
                         }
-                        Spacer(minLength: 0)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("Inventory").font(.system(size: 15, design: .monospaced))
-                    if selectedTab == .gear {
-                        gearAndAchievementsList
-                            .frame(minHeight: 280)
-                    } else {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 20), spacing: 2), count: 9), spacing: 2) {
-                            ForEach(gridItems.prefix(27)) { entry in
-                                Button { world.assignToHotbar(entry.item, slot: world.hotbarSelection) } label: {
-                                    MinecraftSlotTile(item: entry.item, quantity: entry.count,
-                                                      showQuantity: world.gameMode == .survival, isSelected: false)
-                                        .frame(height: slot)
-                                }
-                                .buttonStyle(.plain)
-                                .draggable(entry.item.storageToken)
+                        .padding(7)
+                        .background(panelFill)
+                        .overlay(
+                            ZStack {
+                                Rectangle().stroke(Color.black.opacity(0.85), lineWidth: 2)
+                                Rectangle().stroke(Color.white.opacity(0.85), lineWidth: 1.5).padding(2)
                             }
-                        }
-                        .padding(2)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 20), spacing: 2), count: 9), spacing: 2) {
-                            ForEach(0..<9, id: \.self) { index in
-                                let item = world.hotbarSlots[index]
-                                Button { world.selectHotbarSlot(index) } label: {
-                                    MinecraftSlotTile(item: item, quantity: item.map { world.count(for: $0) } ?? 0,
-                                                      showQuantity: world.gameMode == .survival && item != nil,
-                                                      isSelected: world.hotbarSelection == index)
-                                        .frame(height: slot)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.top, 4)
-                    }
-                    HStack {
-                        Button("Equipment & XP") { selectedTab = .gear }.font(.caption)
-                        Spacer()
-                        Text(world.gameMode.rawValue).font(.caption2.monospaced())
+                        )
+                        .shadow(color: .black.opacity(0.45), radius: 10, x: 0, y: 4)
                     }
                 }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .background(Color(red: 0.77, green: 0.77, blue: 0.77))
-                .overlay(Rectangle().stroke(Color.black.opacity(0.8), lineWidth: 2))
-                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
             }
-            .background(Color(red: 0.77, green: 0.77, blue: 0.77))
-            .navigationTitle("Inventory")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
     }
 
@@ -502,24 +672,40 @@ struct MinecraftSlotTile: View {
                     .interpolation(.none)
                     .resizable()
                     .scaledToFit()
-                    .padding(13)
+                    .padding(8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .opacity((showQuantity && quantity <= 0) ? 0.35 : 1.0)
             }
             if showQuantity && item != nil && quantity > 0 {
                 Text("\(quantity)")
-                    .font(.system(size: 10, weight: .black, design: .monospaced))
+                    .font(.system(size: 9, weight: .black, design: .monospaced))
                     .foregroundStyle(.white)
                     .shadow(color: .black, radius: 1, x: 1, y: 1)
-                    .padding(.trailing, 3)
-                    .padding(.bottom, 2)
+                    .padding(.trailing, 2)
+                    .padding(.bottom, 1)
             }
         }
         .aspectRatio(1, contentMode: .fit)
-        .overlay(
-            Rectangle()
-                .stroke(isSelected ? Color.white : Color.black.opacity(0.45), lineWidth: isSelected ? 2.5 : 1)
-        )
+        .overlay(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                Color(red: 0.216, green: 0.216, blue: 0.216).frame(height: 1.5)
+                Spacer(minLength: 0)
+            }
+        }
+        .overlay(alignment: .leading) {
+            Color(red: 0.216, green: 0.216, blue: 0.216).frame(width: 1.5)
+        }
+        .overlay(alignment: .bottom) {
+            Color.white.frame(height: 1.5)
+        }
+        .overlay(alignment: .trailing) {
+            Color.white.frame(width: 1.5)
+        }
+        .overlay {
+            if isSelected {
+                Rectangle().stroke(Color.white, lineWidth: 2)
+            }
+        }
     }
 }
 
