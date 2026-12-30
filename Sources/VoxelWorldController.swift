@@ -180,7 +180,20 @@ final class VoxelWorldController: NSObject, ObservableObject {
     private var streamDesired: Set<ChunkCoord> = []
     private var pendingChunkJobs: [ChunkCoord] = []
     private var chunkJobsInFlight: Set<ChunkCoord> = []
-    private var chunkMeshInstalls: [(ChunkCoord, MVChunkMesh)] = []
+    private struct ChunkSectionCoord: Hashable {
+        let cx: Int
+        let sy: Int
+        let cz: Int
+    }
+    private var chunkMeshInstalls: [(ChunkCoord, [MVChunkSectionMesh])] = []
+    private var chunkSectionNodes: [ChunkSectionCoord: SCNNode] = [:]
+    private var chunkSectionVisMasks: [ChunkSectionCoord: UInt64] = [:]
+    private var lastVisUpdateYaw: Float = .nan
+    private var lastVisUpdatePitch: Float = .nan
+    private var lastVisUpdateSection: ChunkSectionCoord?
+    private var visibilityDirty = true
+    @Published var visibleSectionCount: Int = 0
+    @Published var totalSectionCount: Int = 0
     private var dirtyChunkMeshes: Set<ChunkCoord> = []
     private var chunkMeshesInFlight: Set<ChunkCoord> = []
     private var pendingBlockMirrors: [(chunk: ChunkCoord, edits: [(BlockCoord, BlockType?)], index: Int)] = []
@@ -1834,7 +1847,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
             let gen = streamGeneration
             chunkWorkerQueue.async { [weak self] in
                 guard let self else { return }
-                let mesh = self.engine.mesh(forChunkX: chunk.cx, z: chunk.cz)
+                let mesh = self.engine.sectionMeshes(forChunkX: chunk.cx, z: chunk.cz)
                 DispatchQueue.main.async {
                     self.chunkMeshesInFlight.remove(chunk)
                     if gen == self.streamGeneration || self.loadedChunks.contains(chunk) {
@@ -1856,15 +1869,17 @@ final class VoxelWorldController: NSObject, ObservableObject {
             let maxPerTick = min(3, chunkMeshInstalls.count)
             for _ in 0..<maxPerTick {
                 let (chunk, mesh) = chunkMeshInstalls.removeFirst()
-                installChunkMesh(chunk, mesh)
+                installChunkSections(chunk, mesh)
             }
+            updateSectionVisibility(force: true)
             updateWorldLoadProgress()
             return
         }
         if now - lastChunkInstallTime < 0.016 { return }
         lastChunkInstallTime = now
         let (chunk, mesh) = chunkMeshInstalls.removeFirst()
-        installChunkMesh(chunk, mesh)
+        installChunkSections(chunk, mesh)
+        updateSectionVisibility(force: true)
     }
 
     private func updateWorldLoadProgress() {
@@ -1899,6 +1914,218 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
     private func uint32Array(_ data: Data) -> [UInt32] {
         data.withUnsafeBytes { raw in Array(raw.bindMemory(to: UInt32.self)) }
+    }
+
+    private func removeChunkSectionTracking(for chunk: ChunkCoord) {
+        let keysToRemove = chunkSectionNodes.keys.filter { $0.cx == chunk.cx && $0.cz == chunk.cz }
+        for k in keysToRemove {
+            chunkSectionNodes.removeValue(forKey: k)
+            chunkSectionVisMasks.removeValue(forKey: k)
+        }
+        visibilityDirty = true
+    }
+
+    private func installChunkSections(_ chunk: ChunkCoord, _ sections: [MVChunkSectionMesh]) {
+        removeChunkSectionTracking(for: chunk)
+        chunkMeshNodes[chunk]?.removeFromParentNode()
+        chunkMeshNodes.removeValue(forKey: chunk)
+        let container = SCNNode()
+        container.name = "chunk_\(chunk.cx)_\(chunk.cz)"
+
+        for sec in sections {
+            let secNode = SCNNode()
+            secNode.name = "sec_\(sec.chunkX)_\(sec.sectionY)_\(sec.chunkZ)"
+            for (blockKey, group) in sec.groups {
+                let face = blockKey.intValue % 10
+                let idx = blockKey.intValue / 10 - 1
+                guard BlockType.allCases.indices.contains(idx),
+                      let positionsData = group["positions"], let uvsData = group["uvs"],
+                      let indicesData = group["indices"] else { continue }
+                let type = BlockType.allCases[idx]
+                let vertexCount = positionsData.count / 12
+                let uvCount = uvsData.count / 8
+                let triCount = indicesData.count / 12
+                guard vertexCount > 0, uvCount == vertexCount, triCount > 0 else { continue }
+                let posSource = SCNGeometrySource(
+                    data: positionsData,
+                    semantic: .vertex,
+                    vectorCount: vertexCount,
+                    usesFloatComponents: true,
+                    componentsPerVector: 3,
+                    bytesPerComponent: 4,
+                    dataOffset: 0,
+                    dataStride: 12
+                )
+                let uvSource = SCNGeometrySource(
+                    data: uvsData,
+                    semantic: .texcoord,
+                    vectorCount: uvCount,
+                    usesFloatComponents: true,
+                    componentsPerVector: 2,
+                    bytesPerComponent: 4,
+                    dataOffset: 0,
+                    dataStride: 8
+                )
+                var sources: [SCNGeometrySource] = [posSource, uvSource]
+                if let normalsData = group["normals"], normalsData.count / 12 == vertexCount {
+                    let normSource = SCNGeometrySource(
+                        data: normalsData,
+                        semantic: .normal,
+                        vectorCount: vertexCount,
+                        usesFloatComponents: true,
+                        componentsPerVector: 3,
+                        bytesPerComponent: 4,
+                        dataOffset: 0,
+                        dataStride: 12
+                    )
+                    sources.append(normSource)
+                }
+                let element = SCNGeometryElement(
+                    data: indicesData,
+                    primitiveType: .triangles,
+                    primitiveCount: triCount,
+                    bytesPerIndex: 4
+                )
+                let geometry = SCNGeometry(sources: sources, elements: [element])
+                let matKey = blockKey.intValue
+                let material: SCNMaterial
+                if let cached = chunkMeshMaterials[matKey] {
+                    material = cached
+                } else {
+                    let m = SCNMaterial()
+                    m.diffuse.contents = type.faceTexture(face)
+                    m.diffuse.magnificationFilter = .nearest
+                    m.diffuse.minificationFilter = .nearest
+                    m.diffuse.mipFilter = .nearest
+                    m.diffuse.wrapS = .clamp
+                    m.diffuse.wrapT = .clamp
+                    m.roughness.contents = 0.9
+                    m.metalness.contents = 0.0
+                    m.isDoubleSided = false
+                    switch type {
+                    case .redstoneOre:
+                        m.emission.contents = UIColor(red: 0.9, green: 0.12, blue: 0.12, alpha: 0.35)
+                    case .seaLantern:
+                        m.emission.contents = UIColor(red: 0.65, green: 0.96, blue: 1.0, alpha: 0.65)
+                    case .amethyst:
+                        m.emission.contents = UIColor(red: 0.64, green: 0.35, blue: 0.92, alpha: 0.35)
+                    case .glowstone:
+                        m.emission.contents = UIColor(red: 1.0, green: 0.78, blue: 0.35, alpha: 0.55)
+                    case .magma:
+                        m.emission.contents = UIColor(red: 0.95, green: 0.32, blue: 0.06, alpha: 0.65)
+                    default:
+                        break
+                    }
+                    chunkMeshMaterials[matKey] = m
+                    material = m
+                }
+                geometry.materials = [material]
+                let node = SCNNode(geometry: geometry)
+                node.name = "block_\(chunk.cx)_\(chunk.cz)"
+                secNode.addChildNode(node)
+            }
+            guard !secNode.childNodes.isEmpty else { continue }
+            let sc = ChunkSectionCoord(cx: sec.chunkX, sy: sec.sectionY, cz: sec.chunkZ)
+            chunkSectionNodes[sc] = secNode
+            chunkSectionVisMasks[sc] = sec.visMask
+            container.addChildNode(secNode)
+        }
+        guard !container.childNodes.isEmpty else { return }
+        chunkMeshesRootNode.addChildNode(container)
+        chunkMeshNodes[chunk] = container
+        visibilityDirty = true
+    }
+
+    /// Minecraft-style frustum + flood-fill cave culling driven by the C++ engine.
+    /// Everything behind the camera and any sealed cave with no air path from
+    /// the player's eyes is hidden (node.isHidden = true).
+    private func updateSectionVisibility(force: Bool = false) {
+        guard !chunkSectionNodes.isEmpty else {
+            if totalSectionCount != 0 { totalSectionCount = 0 }
+            if visibleSectionCount != 0 { visibleSectionCount = 0 }
+            return
+        }
+        let eyeSec = ChunkSectionCoord(
+            cx: Int(floor(playerPos.x / 16.0)),
+            sy: Int(floor(playerPos.y / 16.0)),
+            cz: Int(floor(playerPos.z / 16.0))
+        )
+        let yawChanged = lastVisUpdateYaw.isNaN || abs(yaw - lastVisUpdateYaw) > 0.05
+        let pitchChanged = lastVisUpdatePitch.isNaN || abs(pitch - lastVisUpdatePitch) > 0.05
+        let secChanged = (lastVisUpdateSection != eyeSec)
+        guard force || visibilityDirty || yawChanged || pitchChanged || secChanged else { return }
+
+        lastVisUpdateYaw = yaw
+        lastVisUpdatePitch = pitch
+        lastVisUpdateSection = eyeSec
+        visibilityDirty = false
+
+        // In overview camera mode show all loaded sections so the third-person view isn't clipped.
+        if cameraMode == .overview {
+            for (_, node) in chunkSectionNodes { node.isHidden = false }
+            totalSectionCount = chunkSectionNodes.count
+            visibleSectionCount = chunkSectionNodes.count
+            return
+        }
+
+        // SceneKit camera faces local -Z: forward = (-sin(yaw)*cos(pitch), sin(pitch), -cos(yaw)*cos(pitch))
+        let cosP = cos(pitch)
+        let fwdX = -sin(yaw) * cosP
+        let fwdY = sin(pitch)
+        let fwdZ = -cos(yaw) * cosP
+
+        var entries: [[String: NSNumber]] = []
+        entries.reserveCapacity(chunkSectionVisMasks.count)
+        for (sc, vis) in chunkSectionVisMasks {
+            entries.append([
+                "cx": NSNumber(value: sc.cx),
+                "sy": NSNumber(value: sc.sy),
+                "cz": NSNumber(value: sc.cz),
+                "vis": NSNumber(value: vis)
+            ])
+        }
+        // Wide half-FOV (approx. 68 deg) keeps landscape edges pop-in free while culling behind camera.
+        let cosHalfFov = Float(cos(1.18))
+        let visibleKeys = Set(engine.visibleSectionKeys(
+            fromEyeX: playerPos.x, y: playerPos.y, z: playerPos.z,
+            fwdX: fwdX, fwdY: fwdY, fwdZ: fwdZ,
+            cosHalfFov: cosHalfFov,
+            viewDistance: maxViewDistance,
+            sections: entries
+        ))
+
+        var visCount = 0
+        for (sc, node) in chunkSectionNodes {
+            let key = "\(sc.cx),\(sc.sy),\(sc.cz)"
+            let show = visibleKeys.contains(key)
+            node.isHidden = !show
+            if show { visCount += 1 }
+        }
+        if totalSectionCount != chunkSectionNodes.count { totalSectionCount = chunkSectionNodes.count }
+        if visibleSectionCount != visCount { visibleSectionCount = visCount }
+    }
+
+    /// Minecraft F3+A equivalent: clears all installed chunk section meshes and
+    /// rebuilds them starting with chunks in front of the camera.
+    func reloadVisibleChunks() {
+        clearAllChunkMeshes()
+        chunkMeshInstalls.removeAll()
+        chunkMeshesInFlight.removeAll()
+        dirtyChunkMeshes.removeAll()
+        let fwdX = -sin(yaw)
+        let fwdZ = -cos(yaw)
+        let sorted = loadedChunks.sorted { a, b in
+            let ax = Float(a.cx * 16 + 8) - playerPos.x
+            let az = Float(a.cz * 16 + 8) - playerPos.z
+            let bx = Float(b.cx * 16 + 8) - playerPos.x
+            let bz = Float(b.cz * 16 + 8) - playerPos.z
+            let da = ax * fwdX + az * fwdZ
+            let db = bx * fwdX + bz * fwdZ
+            return da > db
+        }
+        for c in sorted { dirtyChunkMeshes.insert(c) }
+        pumpDirtyChunkMeshes()
+        statusMessage = "Reloading visible chunks (F3+A)..."
     }
 
     private func installChunkMesh(_ chunk: ChunkCoord, _ mesh: MVChunkMesh) {
@@ -2608,6 +2835,11 @@ final class VoxelWorldController: NSObject, ObservableObject {
     private func clearAllChunkMeshes() {
         for (_, node) in chunkMeshNodes { node.removeFromParentNode() }
         chunkMeshNodes.removeAll()
+        chunkSectionNodes.removeAll()
+        chunkSectionVisMasks.removeAll()
+        visibilityDirty = true
+        totalSectionCount = 0
+        visibleSectionCount = 0
     }
 
     private func generateChunk(_ chunk: ChunkCoord) {
@@ -2621,7 +2853,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
             guard let self else { return }
             let edits = self.engine.generatedEdits(forChunkX: chunk.cx, z: chunk.cz, dimension: dimIdx)
             self.engine.applyGeneratedEdits(edits)
-            let mesh = self.engine.mesh(forChunkX: chunk.cx, z: chunk.cz)
+            let mesh = self.engine.sectionMeshes(forChunkX: chunk.cx, z: chunk.cz)
             let spawns = self.engine.drainPendingMobSpawns()
             let loot = self.engine.drainPendingChestLoot()
             let cropStagesFound = self.engine.drainGeneratedCropStages()
@@ -3126,6 +3358,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
     }
 
     private func unloadChunk(_ chunk: ChunkCoord) {
+        removeChunkSectionTracking(for: chunk)
         chunkMeshNodes[chunk]?.removeFromParentNode()
         chunkMeshNodes.removeValue(forKey: chunk)
         pendingBlockMirrors.removeAll { $0.chunk == chunk }
@@ -5297,6 +5530,7 @@ final class VoxelWorldController: NSObject, ObservableObject {
             cameraNode.position = SCNVector3(playerPos.x + sin(yaw) * dist, playerPos.y + 9.5, playerPos.z + cos(yaw) * dist)
             cameraNode.look(at: SCNVector3(playerPos.x, playerPos.y - 0.5, playerPos.z))
         }
+        updateSectionVisibility(force: false)
     }
 
     // Driven by a main-run-loop CADisplayLink, not SceneKit's renderer callback.

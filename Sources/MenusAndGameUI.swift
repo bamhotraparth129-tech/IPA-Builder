@@ -250,6 +250,7 @@ struct MinervaSettingsView: View {
 struct MinervaPauseMenuView: View {
     let onResume: () -> Void
     let onWorldSettings: () -> Void
+    let onReloadChunks: () -> Void
     let onMainMenu: () -> Void
     var body: some View {
         NavigationStack {
@@ -257,6 +258,8 @@ struct MinervaPauseMenuView: View {
                 Button(action: onResume) { Label("Resume Game", systemImage: "play.fill").frame(maxWidth: .infinity).padding() }
                     .buttonStyle(.borderedProminent)
                 Button(action: onWorldSettings) { Label("World Settings", systemImage: "slider.horizontal.3").frame(maxWidth: .infinity).padding() }
+                    .buttonStyle(.bordered)
+                Button(action: onReloadChunks) { Label("Reload Chunks (F3+A)", systemImage: "arrow.clockwise").frame(maxWidth: .infinity).padding() }
                     .buttonStyle(.bordered)
                 Button(action: onMainMenu) { Label("Main Menu", systemImage: "house.fill").frame(maxWidth: .infinity).padding() }
                     .buttonStyle(.bordered)
@@ -477,7 +480,7 @@ struct VoxelGameView: View {
                                     .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
                             }
                             if showFPS {
-                                Text("\(world.currentFPS) FPS")
+                                Text("\(world.currentFPS) FPS · \(world.visibleSectionCount)/\(world.totalSectionCount) sec")
                                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                                     .foregroundStyle(.green)
                                     .padding(.horizontal, 7)
@@ -664,6 +667,7 @@ struct VoxelGameView: View {
             MinervaPauseMenuView(
                 onResume: { isShowingPauseMenu = false; world.resumeGame() },
                 onWorldSettings: { isShowingPauseMenu = false; isShowingWorldSettings = true },
+                onReloadChunks: { isShowingPauseMenu = false; world.resumeGame(); world.reloadVisibleChunks() },
                 onMainMenu: { isShowingPauseMenu = false; isShowingMainMenu = true }
             )
             .presentationDetents([.medium])
