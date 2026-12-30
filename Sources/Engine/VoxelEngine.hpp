@@ -159,6 +159,42 @@ struct ChunkMesh {
 };
 
 // ---------------------------------------------------------------------------
+// Minecraft-style 16x16x16 vertical chunk section + VisGraph face connectivity.
+// Direction indices: 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z.
+// Bit (entry * 6 + exit) of visMask is 1 when air/translucent flood-fill can
+// flow from section face `entry` to section face `exit`.
+// ---------------------------------------------------------------------------
+struct ChunkSectionCoord {
+    int cx = 0, sy = 0, cz = 0;
+    bool operator==(const ChunkSectionCoord& o) const {
+        return cx == o.cx && sy == o.sy && cz == o.cz;
+    }
+    bool operator<(const ChunkSectionCoord& o) const {
+        if (cx != o.cx) return cx < o.cx;
+        if (sy != o.sy) return sy < o.sy;
+        return cz < o.cz;
+    }
+};
+struct ChunkSectionCoordHash {
+    size_t operator()(const ChunkSectionCoord& c) const noexcept {
+        return (static_cast<size_t>(static_cast<uint32_t>(c.cx)) * 73856093u) ^
+               (static_cast<size_t>(static_cast<uint32_t>(c.sy)) * 19349663u) ^
+               (static_cast<size_t>(static_cast<uint32_t>(c.cz)) * 83492791u);
+    }
+};
+struct ChunkSectionMesh {
+    int cx = 0, sy = 0, cz = 0;
+    uint64_t visMask = 0;
+    std::vector<MeshGroup> groups;
+    size_t faceCount() const;
+};
+struct SectionVisibilityInput {
+    int cx = 0, sy = 0, cz = 0;
+    uint64_t visMask = 0;
+};
+inline constexpr uint64_t kVisAllMask = (1ull << 36) - 1ull;
+
+// ---------------------------------------------------------------------------
 // Player / boat physics (ported from the render-loop code in Swift).
 // playerPos convention is preserved: y is the eye point, feet = y - 1.65.
 // ---------------------------------------------------------------------------
@@ -347,6 +383,20 @@ public:
     // Face-culled mesh. Neighbouring columns come from blockAt(), so borders
     // are correct even before neighbour chunks are generated.
     ChunkMesh buildChunkMesh(int cx, int cz) const;
+    // Minecraft-style 16x16x16 section meshes with precomputed 6x6 face-portal
+    // connectivity (VisGraph). Empty sections are omitted.
+    std::vector<ChunkSectionMesh> buildChunkSectionMeshes(int cx, int cz) const;
+    // Computes the 36-bit face-to-face air/translucent connectivity mask for a
+    // single 16x16x16 section (used for cave / flood-fill occlusion culling).
+    uint64_t computeSectionVisMask(int cx, int sy, int cz) const;
+    // Combined flood-fill cave culling + 3D camera frustum culling. Starts at
+    // the camera's 16x16x16 section, floods through open portals without
+    // backtracking, and discards sections outside the camera view frustum.
+    static std::vector<ChunkSectionCoord> visibleSections(
+        float eyeX, float eyeY, float eyeZ,
+        float fwdX, float fwdY, float fwdZ,
+        float cosHalfFov, float viewDistance,
+        const std::vector<SectionVisibilityInput>& loadedSections);
     // Legacy scaffold behaviour kept for the old bridge test calls.
     std::vector<Edit> generateTestChunkEdits(int cx, int cz) const;
 

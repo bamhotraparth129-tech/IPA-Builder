@@ -1229,6 +1229,309 @@ ChunkMesh Engine::buildChunkMesh(int cx, int cz) const {
 }
 
 // ---------------------------------------------------------------------------
+// Minecraft-style 16x16x16 section meshing + VisGraph + Frustum + Cave BFS
+// ---------------------------------------------------------------------------
+size_t ChunkSectionMesh::faceCount() const {
+    size_t total = 0;
+    for (const auto& g : groups) total += g.indices.size() / 6;
+    return total;
+}
+
+namespace {
+inline bool isVisTransparent(BlockId id) {
+    return id == BlockId::Air || isTranslucent(id) || isPassable(id) ||
+           id == BlockId::Door || id == BlockId::Bed;
+}
+inline int oppositeFaceDir(int f) {
+    // 0:+X <-> 1:-X, 2:+Y <-> 3:-Y, 4:+Z <-> 5:-Z
+    return f ^ 1;
+}
+inline int sectionFloorDiv16(int v) {
+    return v >= 0 ? (v / 16) : ((v - 15) / 16);
+}
+}  // namespace
+
+uint64_t Engine::computeSectionVisMask(int cx, int sy, int cz) const {
+    const int minX = cx * kChunkSize;
+    const int minY = sy * kChunkSize;
+    const int minZ = cz * kChunkSize;
+
+    // Outside vertical build limits: treat as completely open air.
+    if (minY > kMaxY) return kVisAllMask;
+    if (minY + kChunkSize - 1 < kMinY) return 0;
+
+    // Pack passability of all 16*16*16 = 4096 voxels in the section.
+    uint8_t open[4096];
+    int openCount = 0;
+    for (int ly = 0; ly < 16; ++ly) {
+        const int wy = minY + ly;
+        for (int lz = 0; lz < 16; ++lz) {
+            const int wz = minZ + lz;
+            for (int lx = 0; lx < 16; ++lx) {
+                const int idx = (ly << 8) | (lz << 4) | lx;
+                if (wy < kMinY) {
+                    open[idx] = 0;
+                } else if (wy > kMaxY) {
+                    open[idx] = 1;
+                    ++openCount;
+                } else {
+                    const bool isOpen = isVisTransparent(blockAt(minX + lx, wy, wz));
+                    open[idx] = isOpen ? 1 : 0;
+                    openCount += isOpen ? 1 : 0;
+                }
+            }
+        }
+    }
+    if (openCount == 0) return 0;
+    if (openCount == 4096) return kVisAllMask;
+
+    uint8_t visited[4096] = {};
+    uint16_t queue[4096];
+    uint64_t visMask = 0;
+
+    for (int start = 0; start < 4096; ++start) {
+        if (!open[start] || visited[start]) continue;
+        // Only start flood-fill from boundary voxels or interior pockets
+        const int sLx = start & 15;
+        const int sLz = (start >> 4) & 15;
+        const int sLy = (start >> 8) & 15;
+        if (sLx != 0 && sLx != 15 && sLy != 0 && sLy != 15 && sLz != 0 && sLz != 15) continue;
+
+        uint8_t facesReached = 0;
+        int qHead = 0, qTail = 0;
+        visited[start] = 1;
+        queue[qTail++] = static_cast<uint16_t>(start);
+
+        while (qHead < qTail) {
+            const int cur = queue[qHead++];
+            const int lx = cur & 15;
+            const int lz = (cur >> 4) & 15;
+            const int ly = (cur >> 8) & 15;
+
+            if (lx == 15) facesReached |= (1u << 0);  // +X
+            if (lx == 0)  facesReached |= (1u << 1);  // -X
+            if (ly == 15) facesReached |= (1u << 2);  // +Y
+            if (ly == 0)  facesReached |= (1u << 3);  // -Y
+            if (lz == 15) facesReached |= (1u << 4);  // +Z
+            if (lz == 0)  facesReached |= (1u << 5);  // -Z
+
+            if (lx < 15) { int n = cur + 1;   if (open[n] && !visited[n]) { visited[n] = 1; queue[qTail++] = static_cast<uint16_t>(n); } }
+            if (lx > 0)  { int n = cur - 1;   if (open[n] && !visited[n]) { visited[n] = 1; queue[qTail++] = static_cast<uint16_t>(n); } }
+            if (lz < 15) { int n = cur + 16;  if (open[n] && !visited[n]) { visited[n] = 1; queue[qTail++] = static_cast<uint16_t>(n); } }
+            if (lz > 0)  { int n = cur - 16;  if (open[n] && !visited[n]) { visited[n] = 1; queue[qTail++] = static_cast<uint16_t>(n); } }
+            if (ly < 15) { int n = cur + 256; if (open[n] && !visited[n]) { visited[n] = 1; queue[qTail++] = static_cast<uint16_t>(n); } }
+            if (ly > 0)  { int n = cur - 256; if (open[n] && !visited[n]) { visited[n] = 1; queue[qTail++] = static_cast<uint16_t>(n); } }
+        }
+
+        // Connect every pair of faces reached by this connected air component.
+        for (int a = 0; a < 6; ++a) {
+            if (!(facesReached & (1u << a))) continue;
+            for (int b = 0; b < 6; ++b) {
+                if (facesReached & (1u << b)) {
+                    visMask |= (1ull << (a * 6 + b));
+                }
+            }
+        }
+        if (visMask == kVisAllMask) return kVisAllMask;
+    }
+    return visMask;
+}
+
+std::vector<ChunkSectionMesh> Engine::buildChunkSectionMeshes(int cx, int cz) const {
+    static const int kDirs[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+    static const float kCorners[6][4][3] = {
+        {{1,1,1},{1,0,1},{1,0,0},{1,1,0}},  // +X
+        {{0,1,0},{0,0,0},{0,0,1},{0,1,1}},  // -X
+        {{0,1,0},{0,1,1},{1,1,1},{1,1,0}},  // +Y
+        {{0,0,1},{0,0,0},{1,0,0},{1,0,1}},  // -Y
+        {{0,1,1},{0,0,1},{1,0,1},{1,1,1}},  // +Z
+        {{1,1,0},{1,0,0},{0,0,0},{0,1,0}}   // -Z
+    };
+    static const float kUVs[4][2] = {{0,0},{0,1},{1,1},{1,0}};
+
+    const int minX = cx * kChunkSize;
+    const int minZ = cz * kChunkSize;
+    const int minSY = sectionFloorDiv16(kMinY);  // -4
+    const int maxSY = sectionFloorDiv16(kMaxY);  // 19
+
+    std::vector<ChunkSectionMesh> out;
+    for (int sy = minSY; sy <= maxSY; ++sy) {
+        const int yStart = std::max(kMinY, sy * kChunkSize);
+        const int yEnd = std::min(kMaxY, sy * kChunkSize + kChunkSize - 1);
+
+        ChunkSectionMesh sec;
+        sec.cx = cx;
+        sec.sy = sy;
+        sec.cz = cz;
+        std::unordered_map<uint32_t, size_t> groupIndex;
+        auto groupFor = [&](BlockId id, int faceKind) -> MeshGroup& {
+            const uint32_t key = static_cast<uint32_t>(id) * 3u + static_cast<uint32_t>(faceKind);
+            const auto it = groupIndex.find(key);
+            if (it != groupIndex.end()) return sec.groups[it->second];
+            const size_t idx = sec.groups.size();
+            groupIndex[key] = idx;
+            sec.groups.push_back(MeshGroup{});
+            sec.groups.back().block = id;
+            sec.groups.back().face = faceKind;
+            return sec.groups.back();
+        };
+
+        for (int y = yStart; y <= yEnd; ++y) {
+            for (int z = minZ; z < minZ + kChunkSize; ++z) {
+                for (int x = minX; x < minX + kChunkSize; ++x) {
+                    const BlockId id = blockAt(x, y, z);
+                    if (!isChunkMeshBlock(id, y)) continue;
+                    for (int f = 0; f < 6; ++f) {
+                        const BlockId nb = blockAt(x + kDirs[f][0], y + kDirs[f][1], z + kDirs[f][2]);
+                        if (nb != BlockId::Air && !isTranslucent(nb) && nb != BlockId::Door && nb != BlockId::Bed) continue;
+                        const int faceKind = f == 2 ? 1 : (f == 3 ? 2 : 0);
+                        MeshGroup& grp = groupFor(id, faceKind);
+                        const uint32_t base = static_cast<uint32_t>(grp.positions.size() / 3);
+                        for (int c = 0; c < 4; ++c) {
+                            grp.positions.push_back(x + kCorners[f][c][0]);
+                            grp.positions.push_back(y + kCorners[f][c][1]);
+                            grp.positions.push_back(z + kCorners[f][c][2]);
+                            grp.normals.push_back(static_cast<float>(kDirs[f][0]));
+                            grp.normals.push_back(static_cast<float>(kDirs[f][1]));
+                            grp.normals.push_back(static_cast<float>(kDirs[f][2]));
+                            grp.uvs.push_back(kUVs[c][0]);
+                            grp.uvs.push_back(kUVs[c][1]);
+                        }
+                        grp.indices.push_back(base);
+                        grp.indices.push_back(base + 1);
+                        grp.indices.push_back(base + 2);
+                        grp.indices.push_back(base);
+                        grp.indices.push_back(base + 2);
+                        grp.indices.push_back(base + 3);
+                    }
+                }
+            }
+        }
+        if (sec.groups.empty()) continue;
+
+        std::sort(sec.groups.begin(), sec.groups.end(),
+                  [](const MeshGroup& a, const MeshGroup& b) {
+                      const uint32_t ka = static_cast<uint32_t>(a.block) * 3u + static_cast<uint32_t>(a.face);
+                      const uint32_t kb = static_cast<uint32_t>(b.block) * 3u + static_cast<uint32_t>(b.face);
+                      return ka < kb;
+                  });
+        sec.visMask = computeSectionVisMask(cx, sy, cz);
+        out.push_back(std::move(sec));
+    }
+    return out;
+}
+
+std::vector<ChunkSectionCoord> Engine::visibleSections(
+    float eyeX, float eyeY, float eyeZ,
+    float fwdX, float fwdY, float fwdZ,
+    float cosHalfFov, float viewDistance,
+    const std::vector<SectionVisibilityInput>& loadedSections) {
+    static const int kDirs[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+    // Half-diagonal of a 16x16x16 cube = 8 * sqrt(3) ≈ 13.86
+    constexpr float kSectionRadius = 13.86f;
+
+    if (loadedSections.empty()) return {};
+
+    // Normalize camera forward vector
+    const float fLen = std::sqrt(fwdX * fwdX + fwdY * fwdY + fwdZ * fwdZ);
+    if (fLen > 1e-5f) {
+        fwdX /= fLen; fwdY /= fLen; fwdZ /= fLen;
+    } else {
+        fwdX = 0.0f; fwdY = 0.0f; fwdZ = -1.0f;
+    }
+
+    // Track loaded chunk columns and section visibility masks
+    std::unordered_map<ChunkCoord, bool, ChunkCoordHash> loadedColumns;
+    std::unordered_map<ChunkSectionCoord, uint64_t, ChunkSectionCoordHash> visMap;
+    visMap.reserve(loadedSections.size());
+    for (const auto& s : loadedSections) {
+        visMap[ChunkSectionCoord{s.cx, s.sy, s.cz}] = s.visMask;
+        loadedColumns[ChunkCoord{s.cx, s.cz}] = true;
+    }
+
+    const int minSY = sectionFloorDiv16(kMinY);
+    const int maxSY = sectionFloorDiv16(kMaxY) + 1;  // allow sky bridging one section above terrain
+    const float maxDist = viewDistance + kSectionRadius;
+    const float maxDistSq = maxDist * maxDist;
+
+    auto inFrustum = [&](const ChunkSectionCoord& sc) -> bool {
+        const float cx = sc.cx * 16.0f + 8.0f;
+        const float cy = sc.sy * 16.0f + 8.0f;
+        const float cz = sc.cz * 16.0f + 8.0f;
+        const float dx = cx - eyeX;
+        const float dy = cy - eyeY;
+        const float dz = cz - eyeZ;
+        const float distSq = dx * dx + dy * dy + dz * dz;
+        // Always keep the section right around the player visible
+        if (distSq <= kSectionRadius * kSectionRadius) return true;
+        if (distSq > maxDistSq) return false;
+        const float dist = std::sqrt(distSq);
+        const float dot = (dx * fwdX + dy * fwdY + dz * fwdZ) / dist;
+        // Expand angular acceptance by the section bounding sphere's subtended angle
+        const float sinSphere = std::min(1.0f, kSectionRadius / dist);
+        const float cosAccept = std::cos(std::min(static_cast<float>(M_PI),
+            std::acos(std::max(-1.0f, std::min(1.0f, cosHalfFov))) + std::asin(sinSphere)));
+        return dot >= cosAccept;
+    };
+
+    const ChunkSectionCoord start{
+        sectionFloorDiv16(static_cast<int>(std::floor(eyeX))),
+        std::max(minSY, std::min(maxSY, sectionFloorDiv16(static_cast<int>(std::floor(eyeY))))),
+        sectionFloorDiv16(static_cast<int>(std::floor(eyeZ)))
+    };
+
+    struct BfsNode {
+        ChunkSectionCoord coord;
+        int entryFace;   // -1 for starting section
+        uint8_t dirMask; // bitmask of directions already traveled from start (prevents backtracking)
+    };
+
+    std::unordered_set<ChunkSectionCoord, ChunkSectionCoordHash> visited;
+    visited.reserve(loadedSections.size() * 2);
+    std::vector<BfsNode> queue;
+    queue.reserve(loadedSections.size() * 2);
+    std::vector<ChunkSectionCoord> result;
+    result.reserve(loadedSections.size());
+
+    visited.insert(start);
+    queue.push_back(BfsNode{start, -1, 0});
+
+    size_t head = 0;
+    while (head < queue.size()) {
+        const BfsNode cur = queue[head++];
+        const auto it = visMap.find(cur.coord);
+        const bool hasMesh = (it != visMap.end());
+        // Empty sections above/around terrain are open sky air (kVisAllMask)
+        const uint64_t mask = hasMesh ? it->second : kVisAllMask;
+
+        if (hasMesh) {
+            result.push_back(cur.coord);
+        }
+
+        for (int dir = 0; dir < 6; ++dir) {
+            // Do not backtrack opposite to a direction we already marched along
+            if (cur.dirMask & (1u << oppositeFaceDir(dir))) continue;
+            // Water/sight can only exit through `dir` if connected to `entryFace`
+            if (cur.entryFace != -1 && !(mask & (1ull << (cur.entryFace * 6 + dir)))) continue;
+
+            const ChunkSectionCoord nb{
+                cur.coord.cx + kDirs[dir][0],
+                cur.coord.sy + kDirs[dir][1],
+                cur.coord.cz + kDirs[dir][2]
+            };
+            if (nb.sy < minSY || nb.sy > maxSY) continue;
+            if (loadedColumns.find(ChunkCoord{nb.cx, nb.cz}) == loadedColumns.end()) continue;
+            if (visited.count(nb)) continue;
+            if (!inFrustum(nb)) continue;
+
+            visited.insert(nb);
+            queue.push_back(BfsNode{nb, oppositeFaceDir(dir), static_cast<uint8_t>(cur.dirMask | (1u << dir))});
+        }
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
 // Player physics (ported from the Swift render loop).
 // ---------------------------------------------------------------------------
 namespace {

@@ -13,6 +13,9 @@ using namespace minerva;
 @implementation MVChunkMesh
 @end
 
+@implementation MVChunkSectionMesh
+@end
+
 namespace {
 
 NSNumber* Num(double v) { return [NSNumber numberWithDouble:v]; }
@@ -191,6 +194,59 @@ NSString* EventTypeName(MobEvent::Type t) {
         };
     }
     out.groups = groups;
+    return out;
+}
+
+- (NSArray<MVChunkSectionMesh *> *)sectionMeshesForChunkX:(NSInteger)cx z:(NSInteger)cz {
+    std::lock_guard<std::mutex> lock(_mutex);
+    auto sections = _engine.buildChunkSectionMeshes(static_cast<int>(cx), static_cast<int>(cz));
+    NSMutableArray<MVChunkSectionMesh *>* out = [NSMutableArray arrayWithCapacity:sections.size()];
+    for (const ChunkSectionMesh& s : sections) {
+        MVChunkSectionMesh* item = [[MVChunkSectionMesh alloc] init];
+        item.chunkX = s.cx;
+        item.sectionY = s.sy;
+        item.chunkZ = s.cz;
+        item.visMask = s.visMask;
+        NSMutableDictionary* groups = [NSMutableDictionary dictionaryWithCapacity:s.groups.size()];
+        for (const MeshGroup& g : s.groups) {
+            groups[NumI(static_cast<long long>(g.block) * 10 + g.face)] = @{
+                @"positions": DataOf(g.positions),
+                @"normals": DataOf(g.normals),
+                @"uvs": DataOf(g.uvs),
+                @"indices": DataOfU32(g.indices),
+            };
+        }
+        item.groups = groups;
+        [out addObject:item];
+    }
+    return out;
+}
+
+- (uint64_t)sectionVisMaskForChunkX:(NSInteger)cx sectionY:(NSInteger)sy z:(NSInteger)cz {
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _engine.computeSectionVisMask(static_cast<int>(cx), static_cast<int>(sy), static_cast<int>(cz));
+}
+
+- (NSArray<NSString *> *)visibleSectionKeysFromEyeX:(float)eyeX y:(float)eyeY z:(float)eyeZ
+                                               fwdX:(float)fwdX fwdY:(float)fwdY fwdZ:(float)fwdZ
+                                         cosHalfFov:(float)cosHalfFov viewDistance:(float)viewDistance
+                                           sections:(NSArray<NSDictionary<NSString *, NSNumber *> *> *)sectionEntries {
+    std::vector<SectionVisibilityInput> inputs;
+    inputs.reserve(sectionEntries.count);
+    for (NSDictionary<NSString *, NSNumber *>* d in sectionEntries) {
+        SectionVisibilityInput s;
+        s.cx = d[@"cx"].intValue;
+        s.sy = d[@"sy"].intValue;
+        s.cz = d[@"cz"].intValue;
+        s.visMask = d[@"vis"].unsignedLongLongValue;
+        inputs.push_back(s);
+    }
+    auto visible = Engine::visibleSections(eyeX, eyeY, eyeZ, fwdX, fwdY, fwdZ,
+                                           cosHalfFov, viewDistance, inputs);
+    NSMutableArray<NSString *>* out = [NSMutableArray arrayWithCapacity:visible.size()];
+    for (const ChunkSectionCoord& c : visible) {
+        [out addObject:[NSString stringWithFormat:@"%d,%d,%d", c.cx, c.sy, c.cz]];
+    }
     return out;
 }
 

@@ -12,6 +12,15 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong) NSDictionary<NSNumber *, NSDictionary<NSString *, NSData *> *> *groups;
 @end
 
+/// One 16x16x16 vertical chunk section mesh + 36-bit VisGraph face-portal mask.
+@interface MVChunkSectionMesh : NSObject
+@property (nonatomic) NSInteger chunkX;
+@property (nonatomic) NSInteger sectionY;
+@property (nonatomic) NSInteger chunkZ;
+@property (nonatomic) uint64_t visMask;
+@property (nonatomic, strong) NSDictionary<NSNumber *, NSDictionary<NSString *, NSData *> *> *groups;
+@end
+
 /// Objective-C++ bridge to the C++ mechanics core (VoxelEngine).
 /// Thread-safe: every method locks the engine mutex. Chunk generation and
 /// meshing are intended to be called from background queues; the returned
@@ -42,6 +51,21 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Face-culled, per-block-group mesh for a chunk whose edits are applied.
 - (MVChunkMesh *)meshForChunkX:(NSInteger)cx z:(NSInteger)cz NS_SWIFT_NAME(mesh(forChunkX:z:));
+
+/// 16x16x16 vertical section meshes with precomputed face-to-face VisGraph connectivity.
+- (NSArray<MVChunkSectionMesh *> *)sectionMeshesForChunkX:(NSInteger)cx z:(NSInteger)cz NS_SWIFT_NAME(sectionMeshes(forChunkX:z:));
+
+/// Recompute the 36-bit VisGraph connectivity mask for one section after an edit.
+- (uint64_t)sectionVisMaskForChunkX:(NSInteger)cx sectionY:(NSInteger)sy z:(NSInteger)cz NS_SWIFT_NAME(sectionVisMask(forChunkX:sectionY:z:));
+
+/// Flood-fill cave culling + 3D camera frustum culling over loaded sections.
+/// sectionEntries: array of @{ @"cx": N, @"sy": N, @"cz": N, @"vis": uint64_t }.
+/// Returns array of visible @"cx,sy,cz" keys.
+- (NSArray<NSString *> *)visibleSectionKeysFromEyeX:(float)eyeX y:(float)eyeY z:(float)eyeZ
+                                               fwdX:(float)fwdX fwdY:(float)fwdY fwdZ:(float)fwdZ
+                                         cosHalfFov:(float)cosHalfFov viewDistance:(float)viewDistance
+                                           sections:(NSArray<NSDictionary<NSString *, NSNumber *> *> *)sectionEntries
+    NS_SWIFT_NAME(visibleSectionKeys(fromEyeX:y:z:fwdX:fwdY:fwdZ:cosHalfFov:viewDistance:sections:));
 
 /// Record a player/sim edit in the engine world. typeName @"" removes.
 - (void)applyLocalEditX:(NSInteger)x y:(NSInteger)y z:(NSInteger)z typeName:(NSString *)typeName NS_SWIFT_NAME(applyLocalEdit(x:y:z:typeName:));
